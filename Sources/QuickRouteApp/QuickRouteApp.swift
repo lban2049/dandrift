@@ -22,10 +22,16 @@ struct QuickRouteApp: App {
                 Text("截图捕捉 (\(HotkeyFormatter.displayText(for: .screenshotCapture)))")
             }
 
-            if controller.displayPendingRetryCount > 0 {
-                Divider()
-                Text("待重试队列：\(controller.displayPendingRetryCount) 项")
-                    .font(.caption)
+            Divider()
+
+            Button {
+                controller.openQueueWindow()
+            } label: {
+                if controller.displayPendingRetryCount > 0 {
+                    Text("待重试与最近回执 (\(controller.displayPendingRetryCount))...")
+                } else {
+                    Text("待重试与最近回执...")
+                }
             }
 
             Divider()
@@ -53,7 +59,11 @@ struct QuickRouteApp: App {
             .keyboardShortcut("q", modifiers: .command)
         } label: {
             if controller.displayPendingRetryCount > 0 {
-                Label("QuickRoute (\(controller.displayPendingRetryCount))", systemImage: "paperplane.fill")
+                HStack(spacing: 3) {
+                    Image(systemName: "paperplane.fill")
+                    Text("\(controller.displayPendingRetryCount)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                }
             } else {
                 Label("QuickRoute", systemImage: "paperplane.fill")
             }

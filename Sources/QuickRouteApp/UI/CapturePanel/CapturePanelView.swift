@@ -70,8 +70,15 @@ struct CapturePanelView: View {
             handleDrop(providers: providers)
         }
         .sheet(item: $controller.lightboxImage) { image in
+            let displayURL = controller.resolvedDisplayURL(for: image)
+            let displayImage = AttachmentImage(
+                id: image.id,
+                localURL: displayURL,
+                mimeType: image.mimeType,
+                createdAt: image.createdAt
+            )
             ImageLightboxSheet(
-                image: image,
+                image: displayImage,
                 onCopyImage: { controller.copyImageToClipboard($0) },
                 onDeleteImage: { controller.removeImage(id: $0.id) },
                 onClose: { controller.lightboxImage = nil }
@@ -110,13 +117,22 @@ struct CapturePanelView: View {
                 .foregroundStyle(.primary)
 
             if controller.displayPendingRetryCount > 0 {
-                Text("待重试: \(controller.displayPendingRetryCount)")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.18))
-                    .foregroundStyle(.orange)
-                    .clipShape(Capsule())
+                Button {
+                    controller.isQueuePopoverPresented.toggle()
+                } label: {
+                    Text("待重试: \(controller.displayPendingRetryCount)")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.18))
+                        .foregroundStyle(.orange)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("查看待重试队列与最近回执")
+                .popover(isPresented: $controller.isQueuePopoverPresented, arrowEdge: .bottom) {
+                    QueuePopoverView(controller: controller)
+                }
             }
 
             Spacer()
@@ -131,6 +147,21 @@ struct CapturePanelView: View {
                 }
                 .buttonStyle(.plain)
                 .help("屏幕录制权限未授权")
+            }
+
+            if controller.displayPendingRetryCount == 0 && !controller.recentReceipts.isEmpty {
+                Button {
+                    controller.isQueuePopoverPresented.toggle()
+                } label: {
+                    Image(systemName: "tray.full")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("最近回执")
+                .popover(isPresented: $controller.isQueuePopoverPresented, arrowEdge: .bottom) {
+                    QueuePopoverView(controller: controller)
+                }
             }
 
             Button {
@@ -264,7 +295,7 @@ struct CapturePanelView: View {
                 controller.lightboxImage = image
             } label: {
                 Group {
-                    if let nsImage = NSImage(contentsOf: image.localURL) {
+                    if let nsImage = NSImage(contentsOf: controller.resolvedDisplayURL(for: image)) {
                         Image(nsImage: nsImage)
                             .resizable()
                             .aspectRatio(contentMode: .fill)
@@ -406,20 +437,38 @@ struct CapturePanelView: View {
         case .editing, .submitting:
             EmptyView()
         case let .allSucceeded(summary):
-            HStack(spacing: 8) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                Text(summary)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.primary)
-                Spacer()
-                Text("即将自动收起")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(summary)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Text("即将自动收起")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(Color.green.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                ForEach(controller.lastWarningNotices, id: \.self) { warning in
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                        Text(warning)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
             }
-            .padding(10)
-            .background(Color.green.opacity(0.14))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         case .partialFailure:
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(state.enabledDestinations.filter { state.failedDestinationErrors[$0.id] != nil }) { dest in

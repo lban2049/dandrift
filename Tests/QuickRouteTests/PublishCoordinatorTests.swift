@@ -487,6 +487,86 @@ struct PublishCoordinatorTests {
         #expect(built.first?.displayName == "My flomo")
         #expect(registry.makeAdapter(for: unregisteredConfig) == nil)
     }
+
+    @Test("AdapterRegistry registers Markdown, flomo and CustomWebhook adapters by default")
+    func adapterRegistryDefaultFactories() {
+        let deps = AdapterDependencies(
+            keychain: InMemoryKeychainStore(),
+            httpTransport: MockHTTPTransport(),
+            clipboard: MockClipboardService(),
+            workspace: MockWorkspaceOpener(),
+            dateProvider: FixedDateProvider(),
+            mediaHost: MockMediaHost()
+        )
+        let registry = AdapterRegistry(dependencies: deps)
+
+        #expect(registry.supports(.markdown))
+        #expect(registry.supports(.flomo))
+        #expect(registry.supports(.customWebhook))
+        #expect(!registry.supports(.x))
+        #expect(!registry.supports(.jike))
+
+        let markdownConfig = DestinationConfig(
+            kind: .markdown,
+            name: "Obsidian Vault",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 0,
+            settings: .markdown(MarkdownDestinationSettings(rootDirectoryPath: "/tmp/quickroute-vault"))
+        )
+        let flomoConfig = DestinationConfig(
+            kind: .flomo,
+            name: "flomo",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 1,
+            settings: .flomo(FlomoDestinationSettings())
+        )
+        let webhookConfig = DestinationConfig(
+            kind: .customWebhook,
+            name: "CMS Draft",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 2,
+            settings: .customWebhook(CustomWebhookSettings(endpointURL: "https://api.example.com/posts"))
+        )
+        let xConfig = DestinationConfig(
+            kind: .x,
+            name: "X",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 3,
+            settings: .x(XDestinationSettings())
+        )
+
+        let markdownAdapter = registry.makeAdapter(for: markdownConfig)
+        let flomoAdapter = registry.makeAdapter(for: flomoConfig)
+        let webhookAdapter = registry.makeAdapter(for: webhookConfig)
+
+        #expect(markdownAdapter is MarkdownAdapter)
+        #expect(markdownAdapter?.id == markdownConfig.id)
+        #expect(markdownAdapter?.displayName == "Obsidian Vault")
+
+        #expect(flomoAdapter is FlomoAdapter)
+        #expect(flomoAdapter?.id == flomoConfig.id)
+        #expect(flomoAdapter?.displayName == "flomo")
+
+        #expect(webhookAdapter is CustomWebhookAdapter)
+        #expect(webhookAdapter?.id == webhookConfig.id)
+        #expect(webhookAdapter?.displayName == "CMS Draft")
+        #expect(webhookAdapter?.isPublicChannel == true)
+
+        #expect(registry.makeAdapter(for: xConfig) == nil)
+
+        let mismatchedConfig = DestinationConfig(
+            kind: .flomo,
+            name: "Broken",
+            isEnabled: true,
+            isPublicChannel: false,
+            settings: .markdown(MarkdownDestinationSettings())
+        )
+        #expect(registry.makeAdapter(for: mismatchedConfig) == nil)
+    }
 }
 
 private actor ConcurrencyTracker {

@@ -41,8 +41,8 @@ public struct AdapterDependencies: Sendable {
 
 /// 统一管理出口适配器工厂与实例构建的注册表。
 ///
-/// M3 Batch 1 提供依赖装配与工厂注册骨架；M3 Batch 2/3 将在此接入
-/// `MarkdownAdapter`、`FlomoAdapter`、`CustomWebhookAdapter`、`XAdapter` 与 `JikeAdapter`。
+/// M3 已接入 `MarkdownAdapter`、`FlomoAdapter` 与 `CustomWebhookAdapter`；
+/// M4 将在此继续接入 `XAdapter` 与 `JikeAdapter`。
 public struct AdapterRegistry: Sendable {
     /// 按配置与共享依赖构建具体适配器的工厂闭包类型。
     public typealias AdapterFactory = @Sendable (DestinationConfig, AdapterDependencies) -> (any DestinationAdapter)?
@@ -90,8 +90,27 @@ public struct AdapterRegistry: Sendable {
             .compactMap { makeAdapter(for: $0) }
     }
 
-    /// 内置出口适配器工厂映射骨架（待 M3 Batch 2 / Batch 3 逐步接入具体 Adapter）。
+    /// 内置出口适配器工厂映射（M3 已注册 `.markdown`、`.flomo` 与 `.customWebhook`）。
     private static var defaultFactories: [DestinationKind: AdapterFactory] {
-        [:]
+        [
+            .markdown: { config, dependencies in
+                MarkdownAdapter(config: config, dateProvider: dependencies.dateProvider)
+            },
+            .flomo: { config, dependencies in
+                guard config.kind == .flomo, case .flomo = config.settings else {
+                    return nil
+                }
+                return FlomoAdapter(
+                    config: config,
+                    keychain: dependencies.keychain,
+                    httpTransport: dependencies.httpTransport,
+                    mediaHost: dependencies.mediaHost,
+                    dateProvider: dependencies.dateProvider
+                )
+            },
+            .customWebhook: { config, dependencies in
+                CustomWebhookAdapter(config: config, dependencies: dependencies)
+            }
+        ]
     }
 }

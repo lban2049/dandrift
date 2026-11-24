@@ -3,23 +3,56 @@ import AppKit
 import QuickRouteCore
 import SwiftUI
 
-/// `P5` M2 轻量设置与权限窗口：支持快捷键录制、防误发记忆策略、屏幕录制权限检测与零云存储声明。
+/// `P5` 设置与权限窗口（`680×520`，3 Tab：通用与快捷键、出口配置、权限与关于）。
 struct SettingsView: View {
+    enum SettingsTab: Hashable {
+        case general
+        case destinations
+        case permissionsAndAbout
+    }
+
     @Bindable var controller: AppController
+    @State private var selectedTab: SettingsTab = .general
+    @State private var selectedDestinationID: UUID?
 
     var body: some View {
+        TabView(selection: $selectedTab) {
+            generalTab
+                .tabItem {
+                    Label("通用与快捷键", systemImage: "gearshape")
+                }
+                .tag(SettingsTab.general)
+
+            destinationsTab
+                .tabItem {
+                    Label("出口配置", systemImage: "arrow.triangle.branch")
+                }
+                .tag(SettingsTab.destinations)
+
+            permissionsAndAboutTab
+                .tabItem {
+                    Label("权限与关于", systemImage: "lock.shield")
+                }
+                .tag(SettingsTab.permissionsAndAbout)
+        }
+        .frame(width: 680, height: 520)
+        .onAppear {
+            controller.permissionManager.refresh()
+            if selectedDestinationID == nil {
+                selectedDestinationID = controller.destinations.first?.id
+            }
+        }
+    }
+
+    // MARK: - Tab 1: General & Hotkeys
+
+    private var generalTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 shortcutsSection
                 selectionPolicySection
-                permissionsSection
-                privacyAndStorageSection
             }
             .padding(20)
-        }
-        .frame(width: 560, height: 480)
-        .onAppear {
-            controller.permissionManager.refresh()
         }
     }
 
@@ -61,7 +94,7 @@ struct SettingsView: View {
                 )
 
                 Toggle(
-                    "公域社交出口每次重置为未选（X / 即刻，防误发）",
+                    "公域社交出口每次重置为未选（X / 即刻 / 公开渠道，防误发）",
                     isOn: Binding(
                         get: { controller.appSettings.resetPublicSelectionOnOpen },
                         set: { newValue in
@@ -84,6 +117,233 @@ struct SettingsView: View {
         } label: {
             Label("防误发与媒体策略", systemImage: "shield.lefthalf.filled")
                 .font(.system(size: 13, weight: .semibold))
+        }
+    }
+
+    // MARK: - Tab 2: Destinations
+
+    private var destinationsTab: some View {
+        HStack(spacing: 0) {
+            destinationSidebar
+                .frame(width: 228)
+
+            Divider()
+
+            destinationDetailPane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var destinationSidebar: some View {
+        let sortedDestinations = controller.destinations.sorted {
+            if $0.sortOrder == $1.sortOrder {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.sortOrder < $1.sortOrder
+        }
+        let enabledIDs = sortedDestinations.filter(\.isEnabled).map(\.id)
+        let selected = resolvedSelectedDestination(in: sortedDestinations)
+        let selectedIndex = selected.flatMap { sel in sortedDestinations.firstIndex(where: { $0.id == sel.id }) }
+
+        return VStack(spacing: 0) {
+            List(sortedDestinations, selection: $selectedDestinationID) { destination in
+                destinationSidebarRow(
+                    destination: destination,
+                    shortcutIndex: enabledIDs.firstIndex(of: destination.id).map { $0 + 1 },
+                    isSelected: selected?.id == destination.id
+                )
+                .tag(destination.id)
+                .listRowInsets(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+            }
+            .listStyle(.sidebar)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Button {
+                    Task {
+                        let created = await controller.addCustomWebhookDestination()
+                        selectedDestinationID = created.id
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .help("新增自定义 HTTP / Webhook")
+
+                Button {
+                    guard let selected, selected.kind == .customWebhook else { return }
+                    Task {
+                        await controller.deleteDestination(id: selected.id)
+                        selectedDestinationID = controller.destinations.first?.id
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                }
+                .disabled(selected?.kind != .customWebhook)
+                .help("删除选中的自定义 HTTP 出口")
+
+                Spacer()
+
+                Button {
+                    guard let selected else { return }
+                    Task {
+                        await controller.moveDestination(id: selected.id, offset: -1)
+                    }
+                } label: {
+                    Image(systemName: "arrow.up")
+                }
+                .disabled(selectedIndex == nil || selectedIndex == 0)
+                .help("上移（调整 ⌘1~9 顺序）")
+
+                Button {
+                    guard let selected else { return }
+                    Task {
+                        await controller.moveDestination(id: selected.id, offset: 1)
+                    }
+                } label: {
+                    Image(systemName: "arrow.down")
+                }
+                .disabled(selectedIndex == nil || selectedIndex == sortedDestinations.count - 1)
+                .help("下移（调整 ⌘1~9 顺序）")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(8)
+        }
+    }
+
+    private func destinationSidebarRow(
+        destination: DestinationConfig,
+        shortcutIndex: Int?,
+        isSelected: Bool
+    ) -> some View {
+        let isSupported = controller.isDestinationSupported(destination.kind)
+
+        return HStack(spacing: 6) {
+            Image(systemName: iconName(for: destination.kind))
+                .font(.system(size: 12))
+                .foregroundStyle(isSupported ? Color.accentColor : .secondary)
+                .frame(width: 16)
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 4) {
+                    Text(destination.name)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+
+                    if !isSupported {
+                        Text("M4")
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.18))
+                            .foregroundStyle(.secondary)
+                            .clipShape(Capsule())
+                    } else if destination.isPublicChannel {
+                        Text("公开")
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.18))
+                            .foregroundStyle(.orange)
+                            .clipShape(Capsule())
+                    }
+                }
+
+                if let shortcutIndex, shortcutIndex <= 9 {
+                    Text("快捷键 ⌘\(shortcutIndex)")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                } else if !isSupported {
+                    Text("将于 M4 接入")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("已停用")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Toggle("", isOn: Binding(
+                get: { destination.isEnabled },
+                set: { newValue in
+                    var updated = destination
+                    updated.isEnabled = newValue
+                    Task {
+                        await controller.saveDestination(updated)
+                    }
+                }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .labelsHidden()
+            .disabled(!isSupported)
+            .help(isSupported ? "启用或停用该出口" : "M4 阶段接入")
+        }
+        .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
+    private var destinationDetailPane: some View {
+        let sortedDestinations = controller.destinations.sorted {
+            if $0.sortOrder == $1.sortOrder {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.sortOrder < $1.sortOrder
+        }
+
+        if let destination = resolvedSelectedDestination(in: sortedDestinations) {
+            switch destination.settings {
+            case let .markdown(mdSettings):
+                MarkdownDestinationEditor(
+                    destination: destination,
+                    initialSettings: mdSettings,
+                    controller: controller
+                )
+                .id(destination.id)
+
+            case let .flomo(flomoSettings):
+                FlomoDestinationEditor(
+                    destination: destination,
+                    initialSettings: flomoSettings,
+                    controller: controller
+                )
+                .id(destination.id)
+
+            case let .customWebhook(webhookSettings):
+                CustomWebhookDestinationEditor(
+                    destination: destination,
+                    initialSettings: webhookSettings,
+                    controller: controller
+                )
+                .id(destination.id)
+
+            case .x, .jike:
+                UpcomingM4DestinationView(destination: destination)
+                    .id(destination.id)
+            }
+        } else {
+            ContentUnavailableView(
+                "暂无出口配置",
+                systemImage: "tray",
+                description: Text("点击左下角 + 新增自定义 HTTP 出口")
+            )
+        }
+    }
+
+    // MARK: - Tab 3: Permissions & About
+
+    private var permissionsAndAboutTab: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                permissionsSection
+                privacyAndStorageSection
+                aboutSection
+            }
+            .padding(20)
         }
     }
 
@@ -144,7 +404,7 @@ struct SettingsView: View {
                         .font(.system(size: 12, weight: .semibold))
                 }
 
-                Text("所有 API Key、Webhook URL 与 Token 均通过系统 Keychain 加密隔离保存；本地草稿与配置文件仅存于本机目录。")
+                Text("所有 API Key、flomo Webhook URL 与敏感请求头均通过 macOS Keychain 加密隔离保存；本地配置文件与待重试队列仅存于本机目录。")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
@@ -167,6 +427,53 @@ struct SettingsView: View {
         } label: {
             Label("隐私原则与本地数据", systemImage: "externaldrive.badge.checkmark")
                 .font(.system(size: 13, weight: .semibold))
+        }
+    }
+
+    private var aboutSection: some View {
+        GroupBox {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("QuickRoute")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("版本 v\(QuickRouteCoreInfo.version) · MIT 开源协议")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("macOS 原生快捷捕捉与多出口分发工具")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(6)
+        } label: {
+            Label("关于", systemImage: "info.circle")
+                .font(.system(size: 13, weight: .semibold))
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func resolvedSelectedDestination(in sorted: [DestinationConfig]) -> DestinationConfig? {
+        if let selectedDestinationID,
+           let match = sorted.first(where: { $0.id == selectedDestinationID }) {
+            return match
+        }
+        return sorted.first
+    }
+
+    private func iconName(for kind: DestinationKind) -> String {
+        switch kind {
+        case .markdown:
+            return "doc.text"
+        case .flomo:
+            return "note.text"
+        case .x:
+            return "at"
+        case .jike:
+            return "bubble.left.and.bubble.right"
+        case .customWebhook:
+            return "network"
         }
     }
 }

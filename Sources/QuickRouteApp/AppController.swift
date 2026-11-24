@@ -2,12 +2,21 @@ import AppKit
 import Foundation
 @preconcurrency import KeyboardShortcuts
 import Observation
+import QuickRouteAdapters
 import QuickRouteCapture
 import QuickRouteCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// `QuickRouteApp` 主应用协调器：负责服务装配、全局热键响应、悬浮窗调度与 M2 模拟分发闭环。
+/// 基于 `NSWorkspace.shared.open` 的外部链接与本地文件打开器。
+struct SystemWorkspaceOpener: WorkspaceOpening {
+    @discardableResult
+    func open(_ url: URL) -> Bool {
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// `QuickRouteApp` 主应用协调器：负责服务装配、全局热键响应、悬浮窗调度与真实多出口分发闭环。
 @MainActor
 @Observable
 final class AppController {
@@ -17,23 +26,32 @@ final class AppController {
     let configStore: ConfigStore
     let retryQueueStore: RetryQueueStore
     let tempMediaStore: TempMediaStore
+    let httpTransport: URLSessionHTTPTransport
     let screenshotService: ScreenshotService
     let clipboardService: ClipboardService
+    let workspaceOpener: SystemWorkspaceOpener
     let permissionManager: PermissionManager
+    let adapterRegistry: AdapterRegistry
+    let coordinator: PublishCoordinator
     let panelState: CapturePanelState
 
     private(set) var appSettings: AppSettings
     private(set) var destinations: [DestinationConfig]
     private(set) var storedRetryCount: Int = 0
+    private(set) var pendingRetryItems: [PendingRetryItem] = []
+    private(set) var activePendingRetryItem: PendingRetryItem?
+    private(set) var retryingQueueItemIDs: Set<UUID> = []
     private(set) var recentReceipts: [RecentReceiptRecord] = []
+    private(set) var lastWarningNotices: [String] = []
     private(set) var lastReceivedCallbackURL: URL?
 
     var permissionGuidanceMessage: String?
     var transientToastMessage: String?
     var lightboxImage: AttachmentImage?
+    var isQueuePopoverPresented: Bool = false
 
     var displayPendingRetryCount: Int {
-        max(panelState.pendingRetryCount, storedRetryCount)
+        storedRetryCount
     }
 
     var configDirectoryPath: String {
@@ -45,6 +63,7 @@ final class AppController {
     private var isCapturingScreenshot = false
     private var panelWindow: CapturePanelWindow?
     private var settingsWindow: NSWindow?
+    private var queueWindow: NSWindow?
     private var toastTask: Task<Void, Never>?
     private var autoCloseTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
@@ -54,15 +73,35 @@ final class AppController {
         let configStore = ConfigStore(keychain: keychain)
         let retryQueueStore = RetryQueueStore()
         let tempMediaStore = TempMediaStore()
+        let httpTransport = URLSessionHTTPTransport()
+        let clipboardService = ClipboardService()
+        let workspaceOpener = SystemWorkspaceOpener()
         let initialSettings = AppSettings()
+
+        let dependencies = AdapterDependencies(
+            keychain: keychain,
+            httpTransport: httpTransport,
+            clipboard: clipboardService,
+            workspace: workspaceOpener
+        )
+        let adapterRegistry = AdapterRegistry(dependencies: dependencies)
+        let coordinator = PublishCoordinator(
+            adapters: [],
+            retryQueueStore: retryQueueStore,
+            tempMediaStore: tempMediaStore
+        )
 
         self.keychainStore = keychain
         self.configStore = configStore
         self.retryQueueStore = retryQueueStore
         self.tempMediaStore = tempMediaStore
+        self.httpTransport = httpTransport
         self.screenshotService = ScreenshotService(tempMediaStore: tempMediaStore)
-        self.clipboardService = ClipboardService()
+        self.clipboardService = clipboardService
+        self.workspaceOpener = workspaceOpener
         self.permissionManager = PermissionManager()
+        self.adapterRegistry = adapterRegistry
+        self.coordinator = coordinator
         self.appSettings = initialSettings
         self.destinations = []
         self.panelState = CapturePanelState(
@@ -151,7 +190,7 @@ final class AppController {
         }
     }
 
-    /// 打开 M2 轻量设置与权限窗口（`Cmd+,` 或菜单栏入口）。
+    /// 打开 `P5` 设置与权限窗口（`Cmd+,` 或菜单栏入口）。
     func openSettingsWindow() {
         permissionManager.refresh()
 
@@ -162,6 +201,30 @@ final class AppController {
         let window = ensureSettingsWindow()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    /// 打开 `P4` 待重试队列与最近回执独立浮窗（菜单栏入口）。
+    func openQueueWindow() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.ensureBootstrappedReady()
+            await self.refreshRetryQueue()
+
+            let window = self.ensureQueueWindow()
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// 使用系统默认应用或浏览器打开回执中的外链/本地文件。
+    func openReceiptURL(_ url: URL) {
+        if url.isFileURL {
+            if !workspaceOpener.open(url) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
+        } else {
+            _ = workspaceOpener.open(url)
+        }
     }
 
     func revealConfigDirectoryInFinder() {
@@ -181,8 +244,191 @@ final class AppController {
         var updated = appSettings
         mutate(&updated)
         appSettings = updated
-        panelState.beginNewSession(destinations: destinations, settings: updated)
+        if case .editing = panelState.phase {
+            panelState.beginNewSession(destinations: destinations, settings: updated)
+        }
         persistSettingsAsync(updated)
+    }
+
+    // MARK: - Destination Configuration & Keychain
+
+    func isDestinationSupported(_ kind: DestinationKind) -> Bool {
+        adapterRegistry.supports(kind)
+    }
+
+    func saveDestination(_ destination: DestinationConfig) async {
+        var updated = destinations
+        if let index = updated.firstIndex(where: { $0.id == destination.id }) {
+            updated[index] = destination
+        } else {
+            updated.append(destination)
+        }
+        updated.sort {
+            if $0.sortOrder == $1.sortOrder {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.sortOrder < $1.sortOrder
+        }
+        await persistAndSyncDestinations(updated)
+    }
+
+    @discardableResult
+    func addCustomWebhookDestination() async -> DestinationConfig {
+        let nextOrder = (destinations.map(\.sortOrder).max() ?? -1) + 1
+        let existingCustomCount = destinations.filter { $0.kind == .customWebhook }.count
+        let defaultName = existingCustomCount == 0 ? "自定义 HTTP" : "自定义 HTTP \(existingCustomCount + 1)"
+
+        let newConfig = DestinationConfig(
+            kind: .customWebhook,
+            name: defaultName,
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: nextOrder,
+            settings: .customWebhook(
+                CustomWebhookSettings(
+                    method: .post,
+                    endpointURL: "",
+                    headers: [
+                        CustomWebhookSettings.HeaderEntry(
+                            key: "Content-Type",
+                            value: "application/json",
+                            isSecret: false
+                        )
+                    ],
+                    mediaUploadStep: CustomWebhookSettings.MediaUploadStep(),
+                    bodyTemplate: "{\n  \"text\": {{text_json}},\n  \"tags\": {{tags_json_array}},\n  \"images\": {{image_urls_json_array}},\n  \"created_at\": \"{{created_at_iso}}\"\n}"
+                )
+            )
+        )
+
+        var updated = destinations
+        updated.append(newConfig)
+        await persistAndSyncDestinations(updated)
+        return destinations.first(where: { $0.id == newConfig.id }) ?? newConfig
+    }
+
+    func deleteDestination(id: UUID) async {
+        guard let target = destinations.first(where: { $0.id == id }),
+              target.kind == .customWebhook else {
+            return
+        }
+
+        if case let .customWebhook(webhookSettings) = target.settings {
+            for entry in webhookSettings.headers where entry.isSecret {
+                if let key = entry.keychainKey, !key.isEmpty {
+                    try? keychainStore.delete(forKey: key)
+                }
+            }
+        }
+
+        var updated = destinations.filter { $0.id != id }
+        updated = reindexedSortOrders(updated)
+        await persistAndSyncDestinations(updated)
+    }
+
+    func moveDestination(id: UUID, offset: Int) async {
+        var ordered = destinations.sorted {
+            if $0.sortOrder == $1.sortOrder {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.sortOrder < $1.sortOrder
+        }
+
+        guard let currentIndex = ordered.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let targetIndex = currentIndex + offset
+        guard targetIndex >= 0, targetIndex < ordered.count, targetIndex != currentIndex else {
+            return
+        }
+
+        let item = ordered.remove(at: currentIndex)
+        ordered.insert(item, at: targetIndex)
+        ordered = reindexedSortOrders(ordered)
+        await persistAndSyncDestinations(ordered)
+    }
+
+    func testDestinationConnection(_ destination: DestinationConfig) async throws -> String {
+        guard let adapter = adapterRegistry.makeAdapter(for: destination) else {
+            throw AdapterError.invalidConfiguration(reason: "该出口类型将于 M4 接入，暂不支持连接测试。")
+        }
+        return try await adapter.testConnection()
+    }
+
+    func saveKeychainSecret(_ value: String, forKey key: String) throws {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw AdapterError.invalidConfiguration(reason: "Keychain 键名不能为空。")
+        }
+        if value.isEmpty {
+            try keychainStore.delete(forKey: trimmedKey)
+        } else {
+            try keychainStore.set(value, forKey: trimmedKey)
+        }
+    }
+
+    func loadKeychainSecret(forKey key: String) -> String? {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            return nil
+        }
+        return try? keychainStore.get(forKey: trimmedKey)
+    }
+
+    // MARK: - Queue Management
+
+    func refreshRetryQueue() async {
+        let items = (try? await retryQueueStore.loadRetryItems()) ?? []
+        pendingRetryItems = items
+        storedRetryCount = items.count
+    }
+
+    func retryQueueItem(id: UUID) async {
+        guard !retryingQueueItemIDs.contains(id) else { return }
+        retryingQueueItemIDs.insert(id)
+        defer { retryingQueueItemIDs.remove(id) }
+
+        do {
+            let summary = try await coordinator.retry(
+                itemID: id,
+                cleanupTempMediaOnSuccess: appSettings.cleanupTempMediaOnSuccess
+            )
+            recentReceipts = await coordinator.recentReceipts
+
+            if activePendingRetryItem?.id == id {
+                activePendingRetryItem = summary.pendingRetryItem
+                if case .partialFailure = panelState.phase {
+                    await refreshRetryQueue()
+                    await panelState.applyPublishResults(summary.results, pendingRetryCount: storedRetryCount)
+                    if case .allSucceeded = panelState.phase {
+                        lastWarningNotices = Self.extractWarningMessages(from: summary.results, destinations: destinations)
+                        scheduleAutoCloseAfterSuccess()
+                    }
+                    return
+                }
+            }
+
+            await refreshRetryQueue()
+            if summary.pendingRetryItem == nil {
+                showToast("待重试项已发送成功")
+            } else {
+                showToast("部分出口仍发送失败，已更新错误摘要")
+            }
+        } catch {
+            await refreshRetryQueue()
+            showToast("重试失败：\(error.localizedDescription)")
+        }
+    }
+
+    func deleteRetryQueueItem(id: UUID) async {
+        _ = try? await coordinator.deleteRetryItem(id: id)
+        if activePendingRetryItem?.id == id {
+            activePendingRetryItem = nil
+            if case .partialFailure = panelState.phase {
+                await panelState.stashToQueueAndClose()
+            }
+        }
+        await refreshRetryQueue()
     }
 
     // MARK: - Panel Actions
@@ -239,6 +485,8 @@ final class AppController {
     func confirmDiscardDraft() {
         let imageURLs = panelState.images.map(\.localURL)
         autoCloseTask?.cancel()
+        activePendingRetryItem = nil
+        lastWarningNotices = []
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.panelState.confirmDiscard()
@@ -249,15 +497,26 @@ final class AppController {
 
     func stashFailedToQueueAndClose() {
         autoCloseTask?.cancel()
+        activePendingRetryItem = nil
+        lastWarningNotices = []
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.panelState.stashToQueueAndClose()
+            await self.refreshRetryQueue()
             self.hidePanelWindow()
         }
     }
 
+    func resolvedDisplayURL(for image: AttachmentImage) -> URL {
+        if let migrated = activePendingRetryItem?.payload.images.first(where: { $0.id == image.id })?.localURL,
+           FileManager.default.fileExists(atPath: migrated.path) {
+            return migrated
+        }
+        return image.localURL
+    }
+
     func copyBackupToClipboard() {
-        let firstImageURL = panelState.images.first?.localURL
+        let firstImageURL = panelState.images.first.map { resolvedDisplayURL(for: $0) }
         do {
             try clipboardService.writeTextAndImage(text: panelState.text, imageURL: firstImageURL)
             if firstImageURL != nil {
@@ -272,7 +531,7 @@ final class AppController {
 
     func copyImageToClipboard(_ image: AttachmentImage) {
         do {
-            try clipboardService.writeImage(at: image.localURL)
+            try clipboardService.writeImage(at: resolvedDisplayURL(for: image))
             showToast("已复制图片到剪贴板")
         } catch {
             showToast("复制图片失败：\(error.localizedDescription)")
@@ -320,49 +579,69 @@ final class AppController {
         await appendImageDatas([data])
     }
 
-    /// M2 模拟发送流程：驱动 `CapturePanelState` 的 submitting -> allSucceeded 状态流转并清理临时图。
+    /// 真实并发派发与失败重试入口：调用 `PublishCoordinator.publish(...)` 或 `retryFailed(item:)`。
+    func submit() {
+        submitPanel()
+    }
+
+    /// 驱动 `CapturePanelState` 执行真实并发路由发送与局部失败重试闭环。
     func submitPanel() {
         guard panelState.isSubmittable else { return }
         let targets = panelState.destinationsToDispatch
         guard !targets.isEmpty else { return }
 
+        let isRetryAttempt: Bool = if case .partialFailure = panelState.phase {
+            true
+        } else {
+            false
+        }
+        let existingRetryItem = activePendingRetryItem
+        let currentPayload = panelState.payload
+
         autoCloseTask?.cancel()
+        lastWarningNotices = []
         syncSelectionSettingsFromPanel()
         panelState.beginSubmitting()
 
-        let currentImages = panelState.images
-        let destinationMap = Dictionary(uniqueKeysWithValues: panelState.destinations.map { ($0.id, $0) })
-
         Task { @MainActor [weak self] in
             guard let self else { return }
-            try? await Task.sleep(for: .milliseconds(320))
 
-            var results: [UUID: Result<PublishReceipt, AdapterError>] = [:]
-            var newRecords: [RecentReceiptRecord] = []
-            let now = Date()
-
-            for id in targets {
-                guard let config = destinationMap[id] else { continue }
-                let status = Self.simulatedPublishStatus(for: config, hasImages: !currentImages.isEmpty)
-                let receipt = PublishReceipt(destinationID: id, status: status, finishedAt: now)
-                results[id] = .success(receipt)
-                newRecords.append(
-                    RecentReceiptRecord(
-                        destinationID: id,
-                        destinationName: config.name,
-                        status: status,
-                        finishedAt: now
+            do {
+                let summary: PublishExecutionSummary
+                if isRetryAttempt, let existingRetryItem {
+                    summary = try await self.coordinator.retryFailed(
+                        item: existingRetryItem,
+                        cleanupTempMediaOnSuccess: self.appSettings.cleanupTempMediaOnSuccess
                     )
+                } else {
+                    summary = try await self.coordinator.publish(
+                        payload: currentPayload,
+                        destinationIDs: targets,
+                        cleanupTempMediaOnSuccess: self.appSettings.cleanupTempMediaOnSuccess
+                    )
+                }
+
+                self.activePendingRetryItem = summary.pendingRetryItem
+                self.recentReceipts = await self.coordinator.recentReceipts
+                await self.refreshRetryQueue()
+                await self.panelState.applyPublishResults(summary.results, pendingRetryCount: self.storedRetryCount)
+                self.lastWarningNotices = Self.extractWarningMessages(
+                    from: summary.results,
+                    destinations: self.destinations
                 )
-            }
 
-            let imageURLs = currentImages.map(\.localURL)
-            await self.panelState.applyPublishResults(results, pendingRetryCount: self.storedRetryCount)
-            self.appendRecentReceipts(newRecords)
-
-            if case .allSucceeded = self.panelState.phase {
-                await self.cleanupUnreferencedTempFiles(imageURLs)
-                self.scheduleAutoCloseAfterSuccess()
+                if case .allSucceeded = self.panelState.phase {
+                    let candidateURLs = (existingRetryItem?.payload.images ?? currentPayload.images).map(\.localURL)
+                    await self.cleanupUnreferencedTempFiles(candidateURLs)
+                    self.scheduleAutoCloseAfterSuccess()
+                }
+            } catch let adapterError as AdapterError {
+                await self.recoverFromCoordinatorError(adapterError, targetIDs: targets)
+            } catch {
+                await self.recoverFromCoordinatorError(
+                    .serverError(statusCode: -1, bodySnippet: error.localizedDescription),
+                    targetIDs: targets
+                )
             }
         }
     }
@@ -412,16 +691,24 @@ final class AppController {
         var loadedConfig = (try? await configStore.load()) ?? StoredConfiguration()
 
         if !configExists || loadedConfig.destinations.isEmpty {
-            loadedConfig.destinations = Self.defaultDemoDestinations()
+            loadedConfig.destinations = Self.defaultPresetDestinations()
             loadedConfig = (try? await configStore.save(loadedConfig)) ?? loadedConfig
         }
 
         self.appSettings = loadedConfig.settings
-        self.destinations = loadedConfig.destinations
-        self.storedRetryCount = (try? await retryQueueStore.loadRetryItems().count) ?? 0
+        self.destinations = loadedConfig.destinations.sorted {
+            if $0.sortOrder == $1.sortOrder {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.sortOrder < $1.sortOrder
+        }
+
+        let adapters = adapterRegistry.makeAdapters(for: self.destinations, enabledOnly: false)
+        await coordinator.replaceAdapters(adapters)
+        await refreshRetryQueue()
 
         self.panelState.beginNewSession(
-            destinations: loadedConfig.destinations,
+            destinations: self.destinations,
             settings: loadedConfig.settings
         )
         await self.panelState.restoreDraft()
@@ -510,6 +797,8 @@ final class AppController {
 
     private func showAndFocusPanel(forceNewSession: Bool) {
         if forceNewSession {
+            activePendingRetryItem = nil
+            lastWarningNotices = []
             panelState.beginNewSession(destinations: destinations, settings: appSettings)
         }
         let window = ensurePanelWindow()
@@ -519,6 +808,7 @@ final class AppController {
     private func hidePanelPreservingDraft() {
         autoCloseTask?.cancel()
         if case .allSucceeded = panelState.phase {
+            lastWarningNotices = []
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 await self.panelState.confirmDiscard()
@@ -535,6 +825,7 @@ final class AppController {
 
     private func hidePanelWindow() {
         lightboxImage = nil
+        isQueuePopoverPresented = false
         panelWindow?.orderOut(nil)
     }
 
@@ -585,10 +876,15 @@ final class AppController {
                 }
             },
             isLightboxOpen: { [weak self] in
-                self?.lightboxImage != nil
+                guard let self else { return false }
+                return self.lightboxImage != nil || self.isQueuePopoverPresented
             },
             onCloseLightbox: { [weak self] in
-                self?.lightboxImage = nil
+                if self?.lightboxImage != nil {
+                    self?.lightboxImage = nil
+                } else {
+                    self?.isQueuePopoverPresented = false
+                }
             }
         )
     }
@@ -609,6 +905,77 @@ final class AppController {
         return window
     }
 
+    private func ensureQueueWindow() -> NSWindow {
+        if let existing = queueWindow {
+            return existing
+        }
+
+        let hosting = NSHostingController(
+            rootView: QueuePopoverView(controller: self)
+                .background(Color(nsColor: .windowBackgroundColor))
+        )
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "待重试与最近回执"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.center()
+        self.queueWindow = window
+        return window
+    }
+
+    private func persistAndSyncDestinations(_ updated: [DestinationConfig]) async {
+        let sanitized: [DestinationConfig]
+        do {
+            sanitized = try await configStore.saveDestinations(updated)
+        } catch {
+            sanitized = updated
+            showToast("保存出口配置失败：\(error.localizedDescription)")
+        }
+
+        self.destinations = sanitized
+        let adapters = adapterRegistry.makeAdapters(for: sanitized, enabledOnly: false)
+        await coordinator.replaceAdapters(adapters)
+
+        if case .editing = panelState.phase {
+            panelState.beginNewSession(destinations: sanitized, settings: appSettings)
+        }
+    }
+
+    private func reindexedSortOrders(_ list: [DestinationConfig]) -> [DestinationConfig] {
+        list.enumerated().map { index, item in
+            var copy = item
+            copy.sortOrder = index
+            return copy
+        }
+    }
+
+    private func recoverFromCoordinatorError(_ error: AdapterError, targetIDs: [UUID]) async {
+        var fallbackResults: [UUID: Result<PublishReceipt, AdapterError>] = [:]
+        for id in targetIDs {
+            fallbackResults[id] = .failure(error)
+        }
+        await refreshRetryQueue()
+        await panelState.applyPublishResults(fallbackResults, pendingRetryCount: storedRetryCount)
+        showToast(error.errorDescription ?? error.localizedDescription)
+    }
+
+    private static func extractWarningMessages(
+        from results: [UUID: Result<PublishReceipt, AdapterError>],
+        destinations: [DestinationConfig]
+    ) -> [String] {
+        let names = Dictionary(uniqueKeysWithValues: destinations.map { ($0.id, $0.name) })
+        var messages: [String] = []
+        for (id, result) in results {
+            if case let .success(receipt) = result,
+               case let .warning(message) = receipt.status {
+                let prefix = names[id].map { "\($0)：" } ?? ""
+                messages.append("\(prefix)\(message)")
+            }
+        }
+        return messages
+    }
+
     private func syncSelectionSettingsFromPanel() {
         appSettings = panelState.settings
         persistSettingsAsync(panelState.settings)
@@ -626,6 +993,7 @@ final class AppController {
             try? await Task.sleep(for: .milliseconds(1200))
             guard !Task.isCancelled, let self else { return }
             if case .allSucceeded = self.panelState.phase {
+                self.lastWarningNotices = []
                 await self.panelState.confirmDiscard()
                 self.hidePanelWindow()
             }
@@ -651,14 +1019,6 @@ final class AppController {
         )
     }
 
-    private func appendRecentReceipts(_ newRecords: [RecentReceiptRecord]) {
-        guard !newRecords.isEmpty else { return }
-        recentReceipts.insert(contentsOf: newRecords, at: 0)
-        if recentReceipts.count > 10 {
-            recentReceipts = Array(recentReceipts.prefix(10))
-        }
-    }
-
     private func showToast(_ message: String) {
         toastTask?.cancel()
         transientToastMessage = message
@@ -669,28 +1029,7 @@ final class AppController {
         }
     }
 
-    private static func simulatedPublishStatus(
-        for config: DestinationConfig,
-        hasImages: Bool
-    ) -> PublishStatus {
-        switch config.kind {
-        case .markdown:
-            return .published(remoteURL: nil)
-        case .flomo:
-            if hasImages {
-                return .warning(message: "M2 模拟：flomo 仅发送文字")
-            }
-            return .published(remoteURL: nil)
-        case .x:
-            return .handedOff(message: "M2 模拟：已准备发帖")
-        case .jike:
-            return .handedOff(message: "M2 模拟：文案已复制")
-        case .customWebhook:
-            return .published(remoteURL: nil)
-        }
-    }
-
-    private static func defaultDemoDestinations() -> [DestinationConfig] {
+    private static func defaultPresetDestinations() -> [DestinationConfig] {
         [
             DestinationConfig(
                 kind: .markdown,
@@ -711,7 +1050,7 @@ final class AppController {
             DestinationConfig(
                 kind: .x,
                 name: "X",
-                isEnabled: true,
+                isEnabled: false,
                 isPublicChannel: true,
                 sortOrder: 2,
                 settings: .x(XDestinationSettings())
@@ -719,7 +1058,7 @@ final class AppController {
             DestinationConfig(
                 kind: .jike,
                 name: "即刻",
-                isEnabled: true,
+                isEnabled: false,
                 isPublicChannel: true,
                 sortOrder: 3,
                 settings: .jike(JikeDestinationSettings())
