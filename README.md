@@ -18,8 +18,8 @@
 | 出口 | 实现方式 | 图片支持 | 说明 |
 | --- | --- | --- | --- |
 | **本地 Markdown** | 原生文件写入（支持 Daily Note 追加与独立文件） | 复制到附件目录并插入 Markdown / Obsidian `![[]]` 链接 | 完全本地可控，可作为默认兜底出口 |
-| **flomo** | 官方 Webhook（`POST JSON`） | 官方 Webhook 仅收文本；带图时支持可选图床转链或提示仅发文字 | Webhook URL 存于 macOS Keychain |
-| **X** | BYOK（用户自带 OAuth 2.0 / API 凭据直发） | 支持上传图片后发帖 | 同时提供 `x.com/intent/post` 零 Key 跳转兜底 |
+| **flomo** | 官方 Webhook（`POST JSON`） | 官方 Webhook 仅收文本；P0 带图时提示仅发文字，预留 `MediaHosting` 接口待 P1 接图床 | Webhook URL 存于 macOS Keychain |
+| **X** | BYOK（OAuth 2.0 PKCE + X API v2） | 支持通过 `/2/media/upload` 上传图片后发帖 | 同时提供 `x.com/intent/post` 零 Key 跳转兜底 |
 | **即刻** | 零风控半自动模式 | 复制文案并协助带图，自动打开 `web.okjike.com` | 明确标示为“已交由网页确认发送”，规避逆向/RPA 封号风险 |
 | **自定义 HTTP 接口** | 通用模板请求器（支持多实例与可选两步媒体上传） | 支持先传图提取 URL 再发正文 | 可直接对接个人博客 API、Memos、Blinko、Discord 等 |
 
