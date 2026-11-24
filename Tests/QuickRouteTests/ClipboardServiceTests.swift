@@ -4,7 +4,7 @@ import QuickRouteCapture
 import QuickRouteCore
 import Testing
 
-@Suite("ClipboardService Isolated Pasteboard Tests")
+@Suite("ClipboardService Isolated Pasteboard Tests", .serialized)
 struct ClipboardServiceTests {
     // MARK: - Helpers
 

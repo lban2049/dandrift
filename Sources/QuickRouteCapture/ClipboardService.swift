@@ -8,7 +8,7 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
     private static let pngMagicBytes: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
 
     private let pasteboardNameRawValue: String?
-    private let lock = NSLock()
+    private static let pasteboardLock = NSLock()
 
     /// 创建剪贴板服务实例。
     /// - Parameter pasteboardName: 可选剪贴板名称；传入 `nil` 时使用系统共享的 `.general` 剪贴板。
@@ -30,7 +30,7 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
 
     /// 将纯文本写入剪贴板。
     public func writeText(_ text: String) throws {
-        try lock.withLock {
+        try Self.pasteboardLock.withLock {
             let pasteboard = resolvePasteboard()
             pasteboard.clearContents()
             guard pasteboard.setString(text, forType: .string) else {
@@ -43,7 +43,7 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
     public func writeImage(at url: URL) throws {
         let representations = try loadImageRepresentations(at: url)
 
-        try lock.withLock {
+        try Self.pasteboardLock.withLock {
             let pasteboard = resolvePasteboard()
             pasteboard.clearContents()
             let item = makePasteboardItem(text: nil, representations: representations)
@@ -62,7 +62,7 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
 
         let representations = try loadImageRepresentations(at: imageURL)
 
-        try lock.withLock {
+        try Self.pasteboardLock.withLock {
             let pasteboard = resolvePasteboard()
             pasteboard.clearContents()
             let optionalText = text.isEmpty ? nil : text
@@ -75,7 +75,7 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
 
     /// 读取当前剪贴板中的图片并统一标准化为 PNG `Data` 列表。
     public func readImages() -> [Data] {
-        lock.withLock {
+        Self.pasteboardLock.withLock {
             let pasteboard = resolvePasteboard()
             var results: [Data] = []
 
@@ -98,7 +98,7 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
 
     /// 读取当前剪贴板中的纯文本内容。
     public func readText() -> String? {
-        lock.withLock {
+        Self.pasteboardLock.withLock {
             let pasteboard = resolvePasteboard()
             return pasteboard.string(forType: .string)
         }
