@@ -1,0 +1,591 @@
+import Foundation
+import Observation
+
+/// 浮窗捕捉面板（`CapturePanel`）的纯 Swift 状态机，严禁依赖 AppKit 或 SwiftUI。
+///
+/// 负责管理：
+/// - 文本与图片附件状态（最多 `maxImages = 4` 张、路径去重与上限提示）；
+/// - `300ms` 防抖草稿持久化与崩溃恢复；
+/// - 私域记忆与公域重置防误发勾选策略；
+/// - `Esc` / 失焦防丢确认与局部失败后的出口锁定重试状态。
+@MainActor
+@Observable
+public final class CapturePanelState {
+    /// 浮窗当前所处的交互阶段。
+    public enum Phase: Equatable, Sendable {
+        /// 常规输入与编辑态。
+        case editing
+        /// 正在并发派发发送请求。
+        case submitting
+        /// 所有勾选出口均已成功完成。
+        case allSucceeded(summary: String)
+        /// 部分出口失败，已成功出口进入锁定态，等待仅重试失败项或暂存队列。
+        case partialFailure(failedCount: Int)
+    }
+
+    /// 单条捕捉最多允许附加的图片数量。
+    public static let maxImages = 4
+
+    /// 用户输入正文内容；变更后按防抖间隔触发本地恢复草稿落盘。
+    public var text: String {
+        didSet {
+            guard oldValue != text, !suppressDraftDebounce else {
+                return
+            }
+            scheduleDraftPersistence()
+        }
+    }
+
+    /// 当前已附加的图片列表（上限 4 张）。
+    public private(set) var images: [AttachmentImage]
+
+    /// 图片超出上限时的提示文案；未超限时为 `nil`。
+    public private(set) var imageLimitNotice: String?
+
+    /// 全部已配置的出口列表。
+    public private(set) var destinations: [DestinationConfig]
+
+    /// 应用通用设置与勾选记忆状态。
+    public private(set) var settings: AppSettings
+
+    /// 当前被勾选的出口 ID 集合。
+    public private(set) var selectedDestinationIDs: Set<UUID>
+
+    /// 本次会话中已发送成功并进入锁定禁用态的出口 ID 集合。
+    public private(set) var succeededDestinationIDs: Set<UUID>
+
+    /// 本次发送失败的出口错误摘要映射（`[DestinationID: ErrorMessage]`）。
+    public private(set) var failedDestinationErrors: [UUID: String]
+
+    /// 待重试队列中的失败条目数量提示。
+    public private(set) var pendingRetryCount: Int
+
+    /// 浮窗当前交互阶段。
+    public private(set) var phase: Phase
+
+    /// 是否处于非空按 `Esc` 触发的“丢弃 / 保留继续”二次确认状态。
+    public private(set) var pendingDiscardConfirmation: Bool
+
+    /// 面板当前是否已处于关闭请求完成状态。
+    public private(set) var isClosed: Bool
+
+    /// 累计发出的关闭面板请求次数（便于无头单测验证关闭事件触发）。
+    public private(set) var closeRequestCount: Int
+
+    /// 当前按 `sortOrder` 排序的已启用出口列表（决定芯片展示与 `Cmd+1..9` 索引）。
+    public var enabledDestinations: [DestinationConfig] {
+        destinations
+            .filter(\.isEnabled)
+            .sorted { lhs, rhs in
+                if lhs.sortOrder == rhs.sortOrder {
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }
+                return lhs.sortOrder < rhs.sortOrder
+            }
+    }
+
+    /// 是否存在尚未提交的有效内容（去空白文本非空或含图片）。
+    public var hasContent: Bool {
+        payload.hasContent
+    }
+
+    /// 当前输入构建出的捕捉载荷模型。
+    public var payload: CapturePayload {
+        CapturePayload(
+            id: sessionPayloadID,
+            text: text,
+            images: images,
+            createdAt: sessionCreatedAt
+        )
+    }
+
+    /// 按 X 平台权重规则计算的实时字数统计。
+    public var xTextCount: XTextCountResult {
+        XTextCounter.count(text)
+    }
+
+    /// 当前是否勾选了任意 X 出口。
+    public var isXSelected: Bool {
+        enabledDestinations.contains { destination in
+            destination.kind == .x && selectedDestinationIDs.contains(destination.id)
+        }
+    }
+
+    /// 勾选 flomo 且附带图片并处于 P0 仅发文字模式时，应显示柔和提示。
+    public var shouldShowFlomoImageNotice: Bool {
+        guard !images.isEmpty else {
+            return false
+        }
+        return enabledDestinations.contains { destination in
+            guard selectedDestinationIDs.contains(destination.id),
+                  case let .flomo(flomoSettings) = destination.settings else {
+                return false
+            }
+            return flomoSettings.imageFallbackMode == .textOnlyWithNotice
+        }
+    }
+
+    /// 当前状态是否允许触发主按钮提交或重试。
+    public var isSubmittable: Bool {
+        switch phase {
+        case .editing:
+            return hasContent && !destinationsToDispatch.isEmpty
+        case .partialFailure:
+            return hasContent && !destinationsToDispatch.isEmpty
+        case .submitting, .allSucceeded:
+            return false
+        }
+    }
+
+    /// 底部主操作按钮标题（局部失败时自动切换为 `重试失败项 (N)`）。
+    public var primaryButtonTitle: String {
+        switch phase {
+        case .editing, .allSucceeded:
+            return "发送"
+        case .submitting:
+            return "发送中..."
+        case let .partialFailure(failedCount):
+            return "重试失败项 (\(failedCount))"
+        }
+    }
+
+    /// 下一次点击提交或重试时实际需要调度的出口 ID 列表（按 `sortOrder` 排序，绝不包含已成功锁定项）。
+    public var destinationsToDispatch: [UUID] {
+        switch phase {
+        case .partialFailure:
+            return enabledDestinations
+                .map(\.id)
+                .filter { failedDestinationErrors[$0] != nil && !succeededDestinationIDs.contains($0) }
+        case .editing:
+            return enabledDestinations
+                .map(\.id)
+                .filter { selectedDestinationIDs.contains($0) && !succeededDestinationIDs.contains($0) }
+        case .submitting, .allSucceeded:
+            return []
+        }
+    }
+
+    private let retryQueueStore: RetryQueueStore?
+    private let dateProvider: any DateProviding
+    private let draftDebounceDuration: Duration
+    private var sessionPayloadID: UUID
+    private var sessionCreatedAt: Date
+    private var suppressDraftDebounce = false
+    private var draftDebounceTask: Task<Void, Never>?
+
+    /// 创建浮窗纯状态机实例。
+    /// - Parameters:
+    ///   - destinations: 已配置的出口列表。
+    ///   - settings: 应用通用设置（含私域记忆与公域重置策略）。
+    ///   - retryQueueStore: 可选草稿恢复持久化存储（单测可注入临时目录实例）。
+    ///   - dateProvider: 确定性时间提供者。
+    ///   - draftDebounceDuration: 草稿写入防抖间隔，默认 `300ms`（单测可注入更短时长）。
+    public init(
+        destinations: [DestinationConfig] = [],
+        settings: AppSettings = AppSettings(),
+        retryQueueStore: RetryQueueStore? = nil,
+        dateProvider: any DateProviding = SystemDateProvider(),
+        draftDebounceDuration: Duration = .milliseconds(300)
+    ) {
+        self.text = ""
+        self.images = []
+        self.imageLimitNotice = nil
+        self.destinations = destinations
+        self.settings = settings
+        self.selectedDestinationIDs = []
+        self.succeededDestinationIDs = []
+        self.failedDestinationErrors = [:]
+        self.pendingRetryCount = 0
+        self.phase = .editing
+        self.pendingDiscardConfirmation = false
+        self.isClosed = false
+        self.closeRequestCount = 0
+        self.retryQueueStore = retryQueueStore
+        self.dateProvider = dateProvider
+        self.draftDebounceDuration = draftDebounceDuration
+        self.sessionPayloadID = UUID()
+        self.sessionCreatedAt = dateProvider.now
+
+        applyInitialSelectionPolicy()
+    }
+
+    // MARK: - Session & Destination Selection
+
+    /// 开启一次新的捕捉会话：重置发送状态与确认状态，并按私域记忆/公域重置策略预设出口勾选。
+    public func beginNewSession(
+        destinations: [DestinationConfig]? = nil,
+        settings: AppSettings? = nil
+    ) {
+        if let destinations {
+            self.destinations = destinations
+        }
+        if let settings {
+            self.settings = settings
+        }
+
+        succeededDestinationIDs = []
+        failedDestinationErrors = [:]
+        pendingDiscardConfirmation = false
+        imageLimitNotice = nil
+        phase = .editing
+        isClosed = false
+        sessionPayloadID = UUID()
+        sessionCreatedAt = dateProvider.now
+
+        applyInitialSelectionPolicy()
+    }
+
+    /// 判断指定出口当前是否处于选中状态。
+    public func isDestinationSelected(_ id: UUID) -> Bool {
+        selectedDestinationIDs.contains(id)
+    }
+
+    /// 判断指定出口是否因局部成功或正在发送而处于锁定禁用态。
+    public func isDestinationLocked(_ id: UUID) -> Bool {
+        if phase == .submitting {
+            return true
+        }
+        return succeededDestinationIDs.contains(id)
+    }
+
+    /// 切换指定出口 ID 的勾选状态；若该出口已被锁定禁用或未启用则忽略。
+    public func toggleDestination(id: UUID) {
+        guard !isDestinationLocked(id) else {
+            return
+        }
+        guard enabledDestinations.contains(where: { $0.id == id }) else {
+            return
+        }
+
+        if selectedDestinationIDs.contains(id) {
+            selectedDestinationIDs.remove(id)
+        } else {
+            selectedDestinationIDs.insert(id)
+        }
+        syncSelectionMemory()
+    }
+
+    /// 按 `enabledDestinations` 的 0 基索引切换出口勾选状态（供 `Cmd+1..9` 快捷键映射调用）。
+    public func toggleDestination(atIndex index: Int) {
+        let enabled = enabledDestinations
+        guard index >= 0, index < enabled.count else {
+            return
+        }
+        toggleDestination(id: enabled[index].id)
+    }
+
+    /// 按 `1..9` 快捷键序号切换对应启用出口的勾选状态。
+    public func toggleDestination(shortcutNumber number: Int) {
+        guard number >= 1 else {
+            return
+        }
+        toggleDestination(atIndex: number - 1)
+    }
+
+    // MARK: - Attachments
+
+    /// 尝试追加单张图片附件；超过 `maxImages`（4）或路径重复时返回 `false` 且不截断已有列表。
+    @discardableResult
+    public func addImage(_ image: AttachmentImage) -> Bool {
+        let normalizedNewPath = normalizeFileURL(image.localURL)
+        let isDuplicate = images.contains { existing in
+            existing.id == image.id || normalizeFileURL(existing.localURL) == normalizedNewPath
+        }
+        if isDuplicate {
+            return false
+        }
+
+        guard images.count < Self.maxImages else {
+            imageLimitNotice = "最多支持附加 \(Self.maxImages) 张图片。"
+            return false
+        }
+
+        images.append(image)
+        imageLimitNotice = nil
+        scheduleDraftPersistence()
+        return true
+    }
+
+    /// 依次批量尝试追加多张图片附件。
+    public func addImages(_ newImages: [AttachmentImage]) {
+        for image in newImages {
+            _ = addImage(image)
+        }
+    }
+
+    /// 移除最后一张图片附件（对应 `Cmd+Backspace` 快捷键）。
+    @discardableResult
+    public func removeLastImage() -> AttachmentImage? {
+        guard !images.isEmpty else {
+            return nil
+        }
+        let removed = images.removeLast()
+        if images.count < Self.maxImages {
+            imageLimitNotice = nil
+        }
+        scheduleDraftPersistence()
+        return removed
+    }
+
+    /// 按附件 `id` 移除指定图片。
+    public func removeImage(id: UUID) {
+        let beforeCount = images.count
+        images.removeAll { $0.id == id }
+        if images.count != beforeCount {
+            if images.count < Self.maxImages {
+                imageLimitNotice = nil
+            }
+            scheduleDraftPersistence()
+        }
+    }
+
+    // MARK: - Escape, Click Outside & Discard Confirmation
+
+    /// 处理浮窗内按下 `Esc`：空面板直接关闭，非空面板进入二次丢弃确认态。
+    public func handleEscape() {
+        if case .allSucceeded = phase {
+            requestImmediateClose()
+            return
+        }
+
+        guard hasContent else {
+            pendingDiscardConfirmation = false
+            requestImmediateClose()
+            return
+        }
+
+        pendingDiscardConfirmation = true
+    }
+
+    /// 处理点击浮窗外部失焦事件：空面板自动收起，有未发送内容时保持打开防误触。
+    public func handleClickOutside() {
+        guard !hasContent else {
+            return
+        }
+        pendingDiscardConfirmation = false
+        requestImmediateClose()
+    }
+
+    /// 取消丢弃确认（“保留继续”），保留当前草稿并关闭确认框。
+    public func cancelDiscard() {
+        pendingDiscardConfirmation = false
+    }
+
+    /// 确认丢弃当前草稿：取消防抖、清空正文与图片、删除 `draft_recovery.json` 并请求关闭面板。
+    public func confirmDiscard() async {
+        cancelDraftDebounce()
+        clearDraftContentWithoutDebounce()
+        succeededDestinationIDs = []
+        failedDestinationErrors = [:]
+        pendingDiscardConfirmation = false
+        phase = .editing
+
+        try? await retryQueueStore?.clearDraft()
+        requestImmediateClose()
+    }
+
+    // MARK: - Submission Lifecycle
+
+    /// 标记进入并发发送中状态。
+    public func beginSubmitting() {
+        guard isSubmittable else {
+            return
+        }
+        pendingDiscardConfirmation = false
+        phase = .submitting
+    }
+
+    /// 应用发送或局部重试的结果字典，更新成功锁定态、失败错误摘要及恢复文件清理。
+    /// - Parameters:
+    ///   - results: 本次调度各出口的返回结果。
+    ///   - pendingRetryCount: 可选外部待重试队列总条数；未传时默认取当前失败出口数。
+    public func applyPublishResults(
+        _ results: [UUID: Result<PublishReceipt, AdapterError>],
+        pendingRetryCount: Int? = nil
+    ) async {
+        var successNames: [String] = []
+
+        for destination in enabledDestinations {
+            guard let result = results[destination.id] else {
+                continue
+            }
+            switch result {
+            case .success:
+                succeededDestinationIDs.insert(destination.id)
+                failedDestinationErrors.removeValue(forKey: destination.id)
+                successNames.append(destination.name)
+            case let .failure(error):
+                failedDestinationErrors[destination.id] = error.errorDescription ?? String(describing: error)
+                selectedDestinationIDs.insert(destination.id)
+            }
+        }
+
+        // 处理未在 enabledDestinations 中出现的 results 键（防御性兜底）
+        for (destinationID, result) in results {
+            guard !enabledDestinations.contains(where: { $0.id == destinationID }) else {
+                continue
+            }
+            switch result {
+            case .success:
+                succeededDestinationIDs.insert(destinationID)
+                failedDestinationErrors.removeValue(forKey: destinationID)
+            case let .failure(error):
+                failedDestinationErrors[destinationID] = error.errorDescription ?? String(describing: error)
+            }
+        }
+
+        if failedDestinationErrors.isEmpty {
+            let summary: String
+            if successNames.isEmpty {
+                summary = "发送成功"
+            } else {
+                summary = "已发送：\(successNames.joined(separator: "、"))"
+            }
+            self.pendingRetryCount = pendingRetryCount ?? 0
+            phase = .allSucceeded(summary: summary)
+            cancelDraftDebounce()
+            try? await retryQueueStore?.clearDraft()
+        } else {
+            let failedCount = failedDestinationErrors.count
+            self.pendingRetryCount = pendingRetryCount ?? failedCount
+            phase = .partialFailure(failedCount: failedCount)
+        }
+    }
+
+    /// 用户在局部失败态选择“暂存队列并关闭”：清除草稿恢复文件并请求关闭面板。
+    public func stashToQueueAndClose() async {
+        cancelDraftDebounce()
+        clearDraftContentWithoutDebounce()
+        succeededDestinationIDs = []
+        failedDestinationErrors = [:]
+        pendingDiscardConfirmation = false
+        phase = .editing
+        try? await retryQueueStore?.clearDraft()
+        requestImmediateClose()
+    }
+
+    // MARK: - Draft Recovery & Debounce
+
+    /// 启动时从 `RetryQueueStore` 恢复尚未发送的草稿内容与有效图片路径。
+    public func restoreDraft() async {
+        guard let retryQueueStore,
+              let snapshot = try? await retryQueueStore.loadDraft() else {
+            return
+        }
+
+        let trimmed = snapshot.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !snapshot.images.isEmpty else {
+            return
+        }
+
+        suppressDraftDebounce = true
+        text = snapshot.text
+        images = Array(snapshot.images.prefix(Self.maxImages))
+        imageLimitNotice = snapshot.images.count > Self.maxImages
+            ? "最多支持附加 \(Self.maxImages) 张图片。"
+            : nil
+        suppressDraftDebounce = false
+    }
+
+    /// 立即取消防抖等待并将当前草稿写入 `RetryQueueStore`（或空内容时清除）。
+    public func flushPendingDraftSave() async {
+        cancelDraftDebounce()
+        await persistCurrentDraftState()
+    }
+
+    // MARK: - Private Helpers
+
+    private func applyInitialSelectionPolicy() {
+        let enabled = enabledDestinations
+        let enabledByID = Dictionary(uniqueKeysWithValues: enabled.map { ($0.id, $0) })
+
+        var initialSelection = Set<UUID>()
+
+        if settings.rememberPrivateSelection {
+            for id in settings.lastPrivateSelectedIDs {
+                if let dest = enabledByID[id], !dest.isPublicChannel {
+                    initialSelection.insert(id)
+                }
+            }
+        }
+
+        if !settings.resetPublicSelectionOnOpen {
+            for id in settings.lastPublicSelectedIDs {
+                if let dest = enabledByID[id], dest.isPublicChannel {
+                    initialSelection.insert(id)
+                }
+            }
+        }
+
+        selectedDestinationIDs = initialSelection
+    }
+
+    private func syncSelectionMemory() {
+        let enabled = enabledDestinations
+        settings.lastPrivateSelectedIDs = enabled
+            .filter { !$0.isPublicChannel && selectedDestinationIDs.contains($0.id) }
+            .map(\.id)
+        settings.lastPublicSelectedIDs = enabled
+            .filter { $0.isPublicChannel && selectedDestinationIDs.contains($0.id) }
+            .map(\.id)
+    }
+
+    private func scheduleDraftPersistence() {
+        guard retryQueueStore != nil else {
+            return
+        }
+
+        cancelDraftDebounce()
+        let delay = draftDebounceDuration
+        draftDebounceTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else {
+                return
+            }
+            await self.persistCurrentDraftState()
+        }
+    }
+
+    private func cancelDraftDebounce() {
+        draftDebounceTask?.cancel()
+        draftDebounceTask = nil
+    }
+
+    private func persistCurrentDraftState() async {
+        guard let retryQueueStore else {
+            return
+        }
+
+        if hasContent {
+            let snapshot = DraftRecoverySnapshot(
+                text: text,
+                images: images,
+                updatedAt: dateProvider.now
+            )
+            try? await retryQueueStore.saveDraft(snapshot)
+        } else {
+            try? await retryQueueStore.clearDraft()
+        }
+    }
+
+    private func clearDraftContentWithoutDebounce() {
+        suppressDraftDebounce = true
+        text = ""
+        images = []
+        imageLimitNotice = nil
+        suppressDraftDebounce = false
+    }
+
+    private func requestImmediateClose() {
+        isClosed = true
+        closeRequestCount += 1
+    }
+
+    private func normalizeFileURL(_ url: URL) -> URL {
+        url.resolvingSymlinksInPath().standardizedFileURL
+    }
+}
