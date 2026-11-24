@@ -4,7 +4,7 @@
 
 **无自有云存储 · 零账号锁定 · 原生极速 · 插件化出口**
 
-> **当前状态**：M2 已完成（原生 SwiftPM 工程骨架、`QuickRouteCore` 模型/存储/状态机、`QuickRouteCapture` 截图与剪贴板服务、纯菜单栏与全屏兼容 `NSPanel` 悬浮窗及双全局热键已落地，40 项自动化单测通过，即将进入 M3 核心路由与首批出口实现）。本项目严格遵循 **Doc-First & Test-First** 工程流程，详见 [AGENTS.md](AGENTS.md)。
+> **当前状态**：M3 已完成（`PublishCoordinator` 并发路由、`URLSessionHTTPTransport`、`MarkdownAdapter` / `FlomoAdapter` / `CustomWebhookAdapter` 真实出口、`P4` 待重试与最近回执抽屉及 `P5` 出口配置与测试连接均已落地，81 项自动化单测通过，即将进入 M4 X 与即刻出口及首次引导页）。本项目严格遵循 **Doc-First & Test-First** 工程流程，详见 [AGENTS.md](AGENTS.md)。
 
 ## 核心特性
 
@@ -46,7 +46,7 @@
 | ---: | --- | --- |
 | M1 | 开源仓库治理、全量设计文档迁移与测试规范建立 | `done` |
 | M2 | Mac 原生工程骨架、双全局热键、`NSPanel` 悬浮窗与 `screencapture` 集成 | `done` |
-| M3 | 核心路由协议、Keychain 凭据管理、重试队列与 Markdown / flomo / 自定义接口 | `planned` |
+| M3 | 核心路由协议、Keychain 凭据管理、重试队列与 Markdown / flomo / 自定义接口 | `done` |
 | M4 | X（BYOK + Intent 兜底）与即刻半自动出口，补全设置页与首次引导页 | `planned` |
 | M5 | 两周 Dogfooding 自用验收与 GitHub 开源首版发布（`.dmg` / Homebrew Cask） | `planned` |
 

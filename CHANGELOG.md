@@ -18,3 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 实现 `QuickRouteCore` 核心数据模型、`AdapterError`、全部依赖注入协议、`KeychainStore`/`ConfigStore`/`TempMediaStore`/`RetryQueueStore` 存储层与纯 Swift `CapturePanelState` 状态机，落地 `TC-CORE-01..05`、`TC-STORE-01..05`、`TC-UI-01..06` 自动化测试。
   - 实现 `QuickRouteCapture` 交互式截图服务（`ScreenshotService`）与剪贴板服务（`ClipboardService`）及严格隔离的单元测试。
   - 实现 `QuickRouteApp` 纯菜单栏常驻（`MenuBarExtra`）、双全局热键（默认 `Option+Space` / `Option+Shift+S`）、全屏兼容毛玻璃 `NSPanel` 悬浮窗（`P2`）、图片放大预览（`P3`）、全键盘交互、`PermissionManager` 屏幕录制权限检测与轻量设置窗口。
+- 完成 M3 阶段工程落地：
+  - 实现 `PublishCoordinator` 并发路由调度器（`withTaskGroup` 并发隔离、上限 10 条内存态 `RecentReceiptRecord`、失败队列迁移保护与仅重试失败项）、`URLSessionHTTPTransport`（30s 超时）与 `AdapterRegistry`，落地 `TC-COORD-01..04` 自动化测试。
+  - 实现首批 3 个真实出口适配器：`MarkdownAdapter`（Daily Note 追加 / 独立文件、附件复制去重、Markdown / Obsidian Wikilink、Frontmatter 与并发写协调，`TC-MD-01..07`）、`FlomoAdapter`（Keychain Webhook URL、P0 带图降级警告、可选 `MediaHosting` 转链与错误脱敏，`TC-FLOMO-01..05`）以及 `CustomWebhookAdapter`（安全 JSON 模板变量、Keychain 敏感 Header 脱敏、可选两步媒体上传与点分 JSON 提取、`<= 500` 字符响应诊断，`TC-WH-01..07`）。
+  - 将真实路由与首批出口接入 `QuickRouteApp`，新增 `P4` 待重试与最近回执抽屉（`QueuePopoverView`）与菜单栏待重试角标，并将 `P5` 升级为 3 Tab 设置窗口（完整落地「出口配置」Tab 与测试连接）。
