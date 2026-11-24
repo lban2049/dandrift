@@ -1,0 +1,377 @@
+import Foundation
+
+/// 目标分发出口类型。
+public enum DestinationKind: String, Codable, CaseIterable, Sendable {
+    /// 本地 Markdown / Obsidian 目录写入。
+    case markdown
+    /// flomo Webhook 写入。
+    case flomo
+    /// X（OAuth 2.0 PKCE 或网页 Intent 兜底）。
+    case x
+    /// 即刻半自动（剪贴板 + 网页跳转）。
+    case jike
+    /// 自定义 HTTP / Webhook 模板接口。
+    case customWebhook
+}
+
+/// 单个分发出口的完整持久化配置。
+public struct DestinationConfig: Identifiable, Codable, Equatable, Sendable {
+    /// 出口实例唯一标识。
+    public let id: UUID
+
+    /// 出口类型。
+    public var kind: DestinationKind
+
+    /// 用户可见显示名称。
+    public var name: String
+
+    /// 是否启用该出口（停用后不在浮窗显示）。
+    public var isEnabled: Bool
+
+    /// 是否属于公域社交出口（用于防误发勾选策略）。
+    public var isPublicChannel: Bool
+
+    /// 决定浮窗芯片展示与 `Cmd+1..9` 快捷键顺序。
+    public var sortOrder: Int
+
+    /// 对应出口类型的具体配置参数。
+    public var settings: DestinationSettings
+
+    /// 创建一个出口配置实例。
+    public init(
+        id: UUID = UUID(),
+        kind: DestinationKind,
+        name: String,
+        isEnabled: Bool = true,
+        isPublicChannel: Bool,
+        sortOrder: Int = 0,
+        settings: DestinationSettings
+    ) {
+        self.id = id
+        self.kind = kind
+        self.name = name
+        self.isEnabled = isEnabled
+        self.isPublicChannel = isPublicChannel
+        self.sortOrder = sortOrder
+        self.settings = settings
+    }
+}
+
+/// 按出口类型区分的具体配置枚举。
+public enum DestinationSettings: Codable, Equatable, Sendable {
+    /// 本地 Markdown 配置。
+    case markdown(MarkdownDestinationSettings)
+    /// flomo 配置。
+    case flomo(FlomoDestinationSettings)
+    /// X 配置。
+    case x(XDestinationSettings)
+    /// 即刻配置。
+    case jike(JikeDestinationSettings)
+    /// 自定义 HTTP / Webhook 配置。
+    case customWebhook(CustomWebhookSettings)
+}
+
+/// 本地 Markdown / Obsidian 出口配置。
+public struct MarkdownDestinationSettings: Codable, Equatable, Sendable {
+    /// Markdown 文件写入模式。
+    public enum WriteMode: String, Codable, CaseIterable, Sendable {
+        /// 按日追加到 Daily Note 文件。
+        case appendDailyNote
+        /// 每条捕捉创建独立 `.md` 文件。
+        case newFilePerCapture
+    }
+
+    /// 图片链接引用语法风格。
+    public enum ImageLinkStyle: String, Codable, CaseIterable, Sendable {
+        /// 标准 Markdown 语法：`![](attachments/xxx.png)`。
+        case standardMarkdown
+        /// Obsidian Wikilink 语法：`![[xxx.png]]`。
+        case obsidianWikilink
+    }
+
+    /// 授权选择的根目录路径。
+    public var rootDirectoryPath: String
+
+    /// Security-Scoped Bookmark 数据（可选）。
+    public var bookmarkData: Data?
+
+    /// 写入模式。
+    public var writeMode: WriteMode
+
+    /// Daily Note 文件名格式（支持子目录）。
+    public var dailyFilePattern: String
+
+    /// 独立文件模式下文件名格式。
+    public var newFilePattern: String
+
+    /// 附件保存相对子目录名。
+    public var attachmentsSubdir: String
+
+    /// 图片引用语法风格。
+    public var imageLinkStyle: ImageLinkStyle
+
+    /// 单条内容格式化模板。
+    public var entryTemplate: String
+
+    /// 新建文件时写入的可选 YAML Frontmatter 模板。
+    public var frontmatterTemplate: String?
+
+    /// 是否自动附带 `#tag` 行。
+    public var appendTagsLine: Bool
+
+    /// 创建本地 Markdown 出口配置。
+    public init(
+        rootDirectoryPath: String = "",
+        bookmarkData: Data? = nil,
+        writeMode: WriteMode = .appendDailyNote,
+        dailyFilePattern: String = "yyyy-MM-dd'.md'",
+        newFilePattern: String = "yyyy-MM-dd-HHmmss'.md'",
+        attachmentsSubdir: String = "attachments",
+        imageLinkStyle: ImageLinkStyle = .standardMarkdown,
+        entryTemplate: String = "- {{HH:mm}} {{text}}\n{{images}}",
+        frontmatterTemplate: String? = nil,
+        appendTagsLine: Bool = false
+    ) {
+        self.rootDirectoryPath = rootDirectoryPath
+        self.bookmarkData = bookmarkData
+        self.writeMode = writeMode
+        self.dailyFilePattern = dailyFilePattern
+        self.newFilePattern = newFilePattern
+        self.attachmentsSubdir = attachmentsSubdir
+        self.imageLinkStyle = imageLinkStyle
+        self.entryTemplate = entryTemplate
+        self.frontmatterTemplate = frontmatterTemplate
+        self.appendTagsLine = appendTagsLine
+    }
+}
+
+/// flomo Webhook 出口配置。
+public struct FlomoDestinationSettings: Codable, Equatable, Sendable {
+    /// 携带图片时的处理策略。
+    public enum ImageFallbackMode: String, Codable, CaseIterable, Sendable {
+        /// P0 默认：仅发正文并返回 `.warning` 提示，不静默忽略图片。
+        case textOnlyWithNotice
+        /// 当注入的 `MediaHosting.isConfigured == true` 时先传图再拼入 Markdown 链接。
+        case uploadToMediaHost
+    }
+
+    /// Keychain 中保存 Webhook URL 的引用键名。
+    public var webhookKeychainKey: String
+
+    /// 带图处理策略。
+    public var imageFallbackMode: ImageFallbackMode
+
+    /// 创建 flomo 出口配置。
+    public init(
+        webhookKeychainKey: String = "quickroute.flomo.webhook",
+        imageFallbackMode: ImageFallbackMode = .textOnlyWithNotice
+    ) {
+        self.webhookKeychainKey = webhookKeychainKey
+        self.imageFallbackMode = imageFallbackMode
+    }
+}
+
+/// X 出口配置。
+public struct XDestinationSettings: Codable, Equatable, Sendable {
+    /// X 发送模式。
+    public enum Mode: String, Codable, CaseIterable, Sendable {
+        /// BYOK：OAuth 2.0 PKCE + X API v2。
+        case oauth2PKCE
+        /// 零 Key 网页 Intent 兜底模式。
+        case webIntent
+    }
+
+    /// 用户的 X 开发者应用 Client ID（BYOK 模式必填）。
+    public var clientID: String
+
+    /// 发送模式。
+    public var mode: Mode
+
+    /// OAuth 2.0 回调 URI。
+    public var oauthRedirectURI: String
+
+    /// 创建 X 出口配置。
+    public init(
+        clientID: String = "",
+        mode: Mode = .webIntent,
+        oauthRedirectURI: String = "quickroute://oauth/x"
+    ) {
+        self.clientID = clientID
+        self.mode = mode
+        self.oauthRedirectURI = oauthRedirectURI
+    }
+}
+
+/// 即刻半自动出口配置。
+public struct JikeDestinationSettings: Codable, Equatable, Sendable {
+    /// 有图时的剪贴板写入策略。
+    public enum ImageClipboardStrategy: String, Codable, CaseIterable, Sendable {
+        /// 优先写入完整文本，同时提示首图可用。
+        case preferText
+        /// 有图时优先写入首图到剪贴板。
+        case preferFirstImage
+    }
+
+    /// 提交后是否自动在默认浏览器打开 `https://web.okjike.com`。
+    public var autoOpenBrowser: Bool
+
+    /// 剪贴板优先写入策略。
+    public var imageClipboardStrategy: ImageClipboardStrategy
+
+    /// 创建即刻出口配置。
+    public init(
+        autoOpenBrowser: Bool = true,
+        imageClipboardStrategy: ImageClipboardStrategy = .preferText
+    ) {
+        self.autoOpenBrowser = autoOpenBrowser
+        self.imageClipboardStrategy = imageClipboardStrategy
+    }
+}
+
+/// 自定义 HTTP / Webhook 出口配置。
+public struct CustomWebhookSettings: Codable, Equatable, Sendable {
+    /// 支持的 HTTP 请求方法。
+    public enum HTTPMethod: String, Codable, CaseIterable, Sendable {
+        case post = "POST"
+        case put = "PUT"
+    }
+
+    /// 自定义请求头条目（敏感值存 Keychain，配置内仅保留引用键）。
+    public struct HeaderEntry: Identifiable, Codable, Equatable, Sendable {
+        /// 请求头条目唯一标识。
+        public let id: UUID
+
+        /// Header 名称。
+        public var key: String
+
+        /// 非敏感 Header 明文值；当 `isSecret == true` 时保持为空。
+        public var value: String
+
+        /// 是否为敏感请求头。
+        public var isSecret: Bool
+
+        /// `isSecret == true` 时对应的 Keychain 键名。
+        public var keychainKey: String?
+
+        /// 创建一条请求头配置。
+        public init(
+            id: UUID = UUID(),
+            key: String,
+            value: String = "",
+            isSecret: Bool = false,
+            keychainKey: String? = nil
+        ) {
+            self.id = id
+            self.key = key
+            self.value = value
+            self.isSecret = isSecret
+            self.keychainKey = keychainKey
+        }
+    }
+
+    /// 可选的两步媒体上传配置。
+    public struct MediaUploadStep: Codable, Equatable, Sendable {
+        /// 是否启用两步媒体上传。
+        public var isEnabled: Bool
+
+        /// 媒体上传目标 URL。
+        public var endpointURL: String
+
+        /// `multipart/form-data` 文件字段名。
+        public var fileFieldName: String
+
+        /// 附加表单字段。
+        public var extraFormFields: [String: String]
+
+        /// 从上传响应 JSON 中提取公开图片 URL 的点分路径（如 `data.url`）。
+        public var responseURLPath: String
+
+        /// 创建两步媒体上传配置。
+        public init(
+            isEnabled: Bool = false,
+            endpointURL: String = "",
+            fileFieldName: String = "file",
+            extraFormFields: [String: String] = [:],
+            responseURLPath: String = "url"
+        ) {
+            self.isEnabled = isEnabled
+            self.endpointURL = endpointURL
+            self.fileFieldName = fileFieldName
+            self.extraFormFields = extraFormFields
+            self.responseURLPath = responseURLPath
+        }
+    }
+
+    /// 主请求 HTTP Method。
+    public var method: HTTPMethod
+
+    /// 主请求目标 URL（需为合法 `http` 或 `https` 地址）。
+    public var endpointURL: String
+
+    /// 自定义请求头列表。
+    public var headers: [HeaderEntry]
+
+    /// 可选两步媒体上传配置。
+    public var mediaUploadStep: MediaUploadStep
+
+    /// 主请求 Body 模板。
+    public var bodyTemplate: String
+
+    /// 创建自定义 Webhook 出口配置。
+    public init(
+        method: HTTPMethod = .post,
+        endpointURL: String = "",
+        headers: [HeaderEntry] = [],
+        mediaUploadStep: MediaUploadStep = MediaUploadStep(),
+        bodyTemplate: String = "{\"text\": {{text_json}}}"
+    ) {
+        self.method = method
+        self.endpointURL = endpointURL
+        self.headers = headers
+        self.mediaUploadStep = mediaUploadStep
+        self.bodyTemplate = bodyTemplate
+    }
+}
+
+/// 应用级通用设置与勾选记忆状态。
+public struct AppSettings: Codable, Equatable, Sendable {
+    /// 是否开机自启动（默认 `false`）。
+    public var launchAtLogin: Bool
+
+    /// 是否记忆私域出口上次勾选状态（默认 `true`）。
+    public var rememberPrivateSelection: Bool
+
+    /// 每次开启新捕捉会话时是否重置公域出口勾选（默认 `true`）。
+    public var resetPublicSelectionOnOpen: Bool
+
+    /// 全部发送成功后是否自动清理无引用的临时截图（默认 `true`）。
+    public var cleanupTempMediaOnSuccess: Bool
+
+    /// 上次勾选的私域出口 ID 列表。
+    public var lastPrivateSelectedIDs: [UUID]
+
+    /// 上次勾选的公域出口 ID 列表。
+    public var lastPublicSelectedIDs: [UUID]
+
+    /// 是否已完成首次启动引导（默认 `false`）。
+    public var hasCompletedOnboarding: Bool
+
+    /// 创建应用设置实例（默认值严格对齐架构规范）。
+    public init(
+        launchAtLogin: Bool = false,
+        rememberPrivateSelection: Bool = true,
+        resetPublicSelectionOnOpen: Bool = true,
+        cleanupTempMediaOnSuccess: Bool = true,
+        lastPrivateSelectedIDs: [UUID] = [],
+        lastPublicSelectedIDs: [UUID] = [],
+        hasCompletedOnboarding: Bool = false
+    ) {
+        self.launchAtLogin = launchAtLogin
+        self.rememberPrivateSelection = rememberPrivateSelection
+        self.resetPublicSelectionOnOpen = resetPublicSelectionOnOpen
+        self.cleanupTempMediaOnSuccess = cleanupTempMediaOnSuccess
+        self.lastPrivateSelectedIDs = lastPrivateSelectedIDs
+        self.lastPublicSelectedIDs = lastPublicSelectedIDs
+        self.hasCompletedOnboarding = hasCompletedOnboarding
+    }
+}
