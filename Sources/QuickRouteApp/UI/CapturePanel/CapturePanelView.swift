@@ -1,0 +1,614 @@
+import AppKit
+import QuickRouteCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// `P2` 快速捕捉主悬浮窗视图：毛玻璃容器、正文输入区、图片缩略图条、出口芯片栏、内联确认及回执反馈。
+struct CapturePanelView: View {
+    @Bindable var controller: AppController
+    @State private var editorHeight: CGFloat = CaptureTextEditor.minHeight
+    @State private var hoveredImageID: UUID?
+    @State private var isDropTargeted = false
+
+    private var state: CapturePanelState {
+        controller.panelState
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            headerBar
+
+            if let permissionMessage = controller.permissionGuidanceMessage {
+                permissionBanner(message: permissionMessage)
+            }
+
+            if let toastMessage = controller.transientToastMessage {
+                toastBanner(message: toastMessage)
+            }
+
+            textEditorSection
+
+            attachmentStripSection
+
+            if let limitNotice = state.imageLimitNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                    Text(limitNotice)
+                        .font(.system(size: 12))
+                }
+                .foregroundStyle(.orange)
+            }
+
+            destinationChipsSection
+
+            statusAndFeedbackSection
+
+            if state.pendingDiscardConfirmation {
+                discardConfirmationBar
+            }
+
+            Divider()
+                .opacity(0.45)
+
+            footerActionBar
+        }
+        .padding(16)
+        .frame(width: CapturePanelWindow.panelWidth)
+        .background(
+            VisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    isDropTargeted ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.12),
+                    lineWidth: isDropTargeted ? 2 : 1
+                )
+        )
+        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
+        .sheet(item: $controller.lightboxImage) { image in
+            ImageLightboxSheet(
+                image: image,
+                onCopyImage: { controller.copyImageToClipboard($0) },
+                onDeleteImage: { controller.removeImage(id: $0.id) },
+                onClose: { controller.lightboxImage = nil }
+            )
+        }
+        .onChange(of: editorHeight) { _, _ in
+            controller.syncPanelSize()
+        }
+        .onChange(of: state.images.count) { _, _ in
+            controller.syncPanelSize()
+        }
+        .onChange(of: state.phase) { _, _ in
+            controller.syncPanelSize()
+        }
+        .onChange(of: state.pendingDiscardConfirmation) { _, _ in
+            controller.syncPanelSize()
+        }
+        .onChange(of: controller.permissionGuidanceMessage) { _, _ in
+            controller.syncPanelSize()
+        }
+        .onChange(of: controller.transientToastMessage) { _, _ in
+            controller.syncPanelSize()
+        }
+    }
+
+    // MARK: - Subviews
+
+    private var headerBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "bolt.horizontal.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+
+            Text("QuickRoute Capture")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+
+            if controller.displayPendingRetryCount > 0 {
+                Text("待重试: \(controller.displayPendingRetryCount)")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.18))
+                    .foregroundStyle(.orange)
+                    .clipShape(Capsule())
+            }
+
+            Spacer()
+
+            if !controller.permissionManager.hasScreenRecordingAccess {
+                Button {
+                    controller.permissionGuidanceMessage = "未授予「屏幕录制」权限，无法框选截图；文字捕捉与 Cmd+V 贴图仍可正常使用。"
+                } label: {
+                    Image(systemName: "video.slash")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .help("屏幕录制权限未授权")
+            }
+
+            Button {
+                controller.openSettingsWindow()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("设置与权限 (⌘,)")
+        }
+    }
+
+    private func permissionBanner(message: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Image(systemName: "exclamationmark.shield.fill")
+                .foregroundStyle(.orange)
+                .font(.system(size: 13))
+
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            Button("打开系统设置") {
+                controller.permissionManager.openScreenRecordingSettings()
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+
+            Button("重新检测") {
+                controller.refreshPermissionAndClearNoticeIfGranted()
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+
+            Button {
+                controller.permissionGuidanceMessage = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func toastBanner(message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.accentColor)
+            Text(message)
+                .font(.system(size: 12))
+                .foregroundStyle(.primary)
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.accentColor.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var textEditorSection: some View {
+        CaptureTextEditor(
+            text: Bindable(state).text,
+            measuredHeight: $editorHeight,
+            isEditable: state.phase != .submitting,
+            onPasteImageIfAvailable: { controller.pasteImageFromClipboardIfAvailable() },
+            onPastePlainText: { controller.pastePlainTextIntoFocusedEditor() },
+            onEscape: { controller.handleEscapeInPanel() },
+            onSubmit: { controller.submitPanel() }
+        )
+        .frame(height: editorHeight)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.04))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var attachmentStripSection: some View {
+        HStack(spacing: 10) {
+            ForEach(state.images) { image in
+                attachmentThumbnailCard(for: image)
+            }
+
+            if state.images.count < CapturePanelState.maxImages {
+                Button {
+                    controller.triggerScreenshotCapture()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "camera.viewfinder")
+                            .font(.system(size: 12))
+                        Text("+ 截图")
+                            .font(.system(size: 12, weight: .medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(height: state.images.isEmpty ? 30 : 60)
+                    .background(Color.primary.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(state.phase == .submitting)
+                .help("框选截图 (\(HotkeyFormatter.displayText(for: .screenshotCapture)))")
+            }
+
+            if state.images.isEmpty {
+                Text("支持 Cmd+V 贴图或拖入图片（最多 4 张）")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+    }
+
+    private func attachmentThumbnailCard(for image: AttachmentImage) -> some View {
+        ZStack(alignment: .topTrailing) {
+            Button {
+                controller.lightboxImage = image
+            } label: {
+                Group {
+                    if let nsImage = NSImage(contentsOf: image.localURL) {
+                        Image(nsImage: nsImage)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                    } else {
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 72, height: 60)
+                .background(Color.primary.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .help("点击查看大图")
+
+            if hoveredImageID == image.id && state.phase != .submitting {
+                Button {
+                    controller.removeImage(id: image.id)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.white, Color.black.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+                .offset(x: 5, y: -5)
+                .help("移除此图片 (⌘⌫ 删除末张)")
+            }
+        }
+        .onHover { isHovering in
+            hoveredImageID = isHovering ? image.id : (hoveredImageID == image.id ? nil : hoveredImageID)
+        }
+    }
+
+    private var destinationChipsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("出口:")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(state.enabledDestinations.enumerated()), id: \.element.id) { index, destination in
+                            destinationChip(destination, shortcutIndex: index + 1)
+                        }
+                    }
+                }
+            }
+
+            if state.isXSelected || state.shouldShowFlomoImageNotice || isJikeSelected {
+                HStack(spacing: 12) {
+                    if state.isXSelected {
+                        let count = state.xTextCount
+                        HStack(spacing: 4) {
+                            Text("X 字符权重:")
+                                .foregroundStyle(.secondary)
+                            Text("\(count.weightedLength)/\(count.limit)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(count.isOverLimit ? Color.red : Color.secondary)
+                        }
+                        .font(.system(size: 12))
+                    }
+
+                    if state.shouldShowFlomoImageNotice {
+                        Label("flomo Webhook 仅发送文字（暂不支持直传图片）", systemImage: "info.circle")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.orange)
+                    } else if isJikeSelected {
+                        Label("即刻：半自动复制并准备跳转网页", systemImage: "arrow.up.right.square")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    private func destinationChip(_ destination: DestinationConfig, shortcutIndex: Int) -> some View {
+        let isSelected = state.isDestinationSelected(destination.id)
+        let isSucceeded = state.succeededDestinationIDs.contains(destination.id)
+        let isFailed = state.failedDestinationErrors[destination.id] != nil
+        let isLocked = state.isDestinationLocked(destination.id)
+
+        return Button {
+            controller.toggleDestination(id: destination.id)
+        } label: {
+            HStack(spacing: 5) {
+                if state.phase == .submitting && isSelected && !isSucceeded {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if isSucceeded {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                } else if isFailed {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11))
+                } else {
+                    Image(systemName: iconName(for: destination.kind))
+                        .font(.system(size: 11))
+                }
+
+                Text(destination.name)
+                    .font(.system(size: 12, weight: isSelected || isSucceeded ? .semibold : .regular))
+
+                if destination.kind == .jike {
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .opacity(0.8)
+                }
+
+                if shortcutIndex <= 9 {
+                    Text("⌘\(shortcutIndex)")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .opacity(0.7)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(chipBackground(isSelected: isSelected, isSucceeded: isSucceeded, isFailed: isFailed))
+            .foregroundStyle(chipForeground(isSelected: isSelected, isSucceeded: isSucceeded, isFailed: isFailed))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(chipBorder(isSelected: isSelected, isSucceeded: isSucceeded, isFailed: isFailed), lineWidth: 1)
+            )
+            .opacity(state.phase == .submitting && isSelected ? 0.8 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .disabled(isLocked)
+    }
+
+    @ViewBuilder
+    private var statusAndFeedbackSection: some View {
+        switch state.phase {
+        case .editing, .submitting:
+            EmptyView()
+        case let .allSucceeded(summary):
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text(summary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text("即将自动收起")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(10)
+            .background(Color.green.opacity(0.14))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        case .partialFailure:
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(state.enabledDestinations.filter { state.failedDestinationErrors[$0.id] != nil }) { dest in
+                    if let errorText = state.failedDestinationErrors[dest.id] {
+                        HStack(spacing: 6) {
+                            Image(systemName: "xmark.octagon.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                            Text("\(dest.name): \(errorText)")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.red)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.red.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+    }
+
+    private var discardConfirmationBar: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "questionmark.circle.fill")
+                .foregroundStyle(.orange)
+            Text("当前有未发送内容，是否丢弃草稿？")
+                .font(.system(size: 12, weight: .medium))
+
+            Spacer()
+
+            Button("丢弃", role: .destructive) {
+                controller.confirmDiscardDraft()
+            }
+            .controlSize(.small)
+            .buttonStyle(.bordered)
+
+            Button("保留继续") {
+                state.cancelDiscard()
+                controller.focusPanelEditor()
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(10)
+        .background(Color.orange.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var footerActionBar: some View {
+        HStack(spacing: 8) {
+            Text("Esc 关闭 · ⌘1~9 选出口 · ⌘⇧C 备份 · ⌘⌫ 删图")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            Spacer()
+
+            if case .partialFailure = state.phase {
+                Button("暂存队列并关闭") {
+                    controller.stashFailedToQueueAndClose()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
+
+            Button {
+                controller.submitPanel()
+            } label: {
+                HStack(spacing: 5) {
+                    if state.phase == .submitting {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                    Text(primaryButtonDisplayTitle)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .padding(.horizontal, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!state.isSubmittable)
+        }
+    }
+
+    // MARK: - Helper Computed Properties & Methods
+
+    private var primaryButtonDisplayTitle: String {
+        switch state.phase {
+        case .editing, .allSucceeded:
+            return "发送 (⌘↩)"
+        case .submitting:
+            return "发送中..."
+        case let .partialFailure(failedCount):
+            return "重试失败项 (\(failedCount))"
+        }
+    }
+
+    private var isJikeSelected: Bool {
+        state.enabledDestinations.contains { dest in
+            dest.kind == .jike && state.isDestinationSelected(dest.id)
+        }
+    }
+
+    private func iconName(for kind: DestinationKind) -> String {
+        switch kind {
+        case .markdown:
+            return "doc.text"
+        case .flomo:
+            return "note.text"
+        case .x:
+            return "at"
+        case .jike:
+            return "bubble.left.and.bubble.right"
+        case .customWebhook:
+            return "network"
+        }
+    }
+
+    private func chipBackground(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
+        if isSucceeded {
+            return Color.green.opacity(0.18)
+        }
+        if isFailed {
+            return Color.red.opacity(0.16)
+        }
+        if isSelected {
+            return Color.accentColor
+        }
+        return Color.primary.opacity(0.06)
+    }
+
+    private func chipForeground(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
+        if isSucceeded {
+            return .green
+        }
+        if isFailed {
+            return .red
+        }
+        if isSelected {
+            return .white
+        }
+        return .primary
+    }
+
+    private func chipBorder(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
+        if isSucceeded {
+            return Color.green.opacity(0.45)
+        }
+        if isFailed {
+            return Color.red.opacity(0.5)
+        }
+        if isSelected {
+            return Color.accentColor
+        }
+        return Color.primary.opacity(0.12)
+    }
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        var accepted = false
+
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                accepted = true
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    let resolvedURL: URL?
+                    if let data = item as? Data {
+                        resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        resolvedURL = url
+                    } else {
+                        resolvedURL = nil
+                    }
+                    guard let resolvedURL else { return }
+                    Task { @MainActor in
+                        await controller.importDroppedImageFile(at: resolvedURL)
+                    }
+                }
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                accepted = true
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in
+                        await controller.importDroppedImageData(data)
+                    }
+                }
+            }
+        }
+
+        return accepted
+    }
+}
