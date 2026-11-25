@@ -1,4 +1,6 @@
-# QuickRoute
+# Dandrift（蒲絮）
+
+> 开源仓库代号：`quick-route` · 意象源自蒲公英随风播散蒲絮——一念吹起，多处落根，风过无痕。
 
 一款面向 macOS 的原生开源快捷捕捉与多出口分发工具。工作或阅读时通过全局热键快速打开悬浮输入框（或截屏后带图唤起输入框），一次输入即可自由选择存入个人私有笔记或发布到已打通的社交媒体。
 
@@ -74,9 +76,9 @@
 
 # 2. 构建开发环境包（数据目录 QuickRoute-Dev，Keychain 独立，绝不污染正式版）
 ./scripts/build-app.sh
-open build/QuickRoute-Dev.app
+open build/Dandrift-Dev.app
 
-# 3. 开发验证通过后，构建 Release 稳定版并安装到 /Applications/QuickRoute.app
+# 3. 开发验证通过后，构建 Release 稳定版并安装到 /Applications/Dandrift.app
 ./scripts/install-app.sh --launch
 ```
 
