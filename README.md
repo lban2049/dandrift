@@ -4,7 +4,7 @@
 
 **无自有云存储 · 零账号锁定 · 原生极速 · 插件化出口**
 
-> **当前状态**：M3 已完成（`PublishCoordinator` 并发路由、`URLSessionHTTPTransport`、`MarkdownAdapter` / `FlomoAdapter` / `CustomWebhookAdapter` 真实出口、`P4` 待重试与最近回执抽屉及 `P5` 出口配置与测试连接均已落地，81 项自动化单测通过，即将进入 M4 X 与即刻出口及首次引导页）。本项目严格遵循 **Doc-First & Test-First** 工程流程，详见 [AGENTS.md](AGENTS.md)。
+> **当前状态**：M4 已完成（首批全部 5 个出口：本地 Markdown、flomo、X BYOK + Intent、即刻半自动、自定义 HTTP/Webhook，以及完整 `P1`–`P6` 页面均已落地并通过 102 项自动化单测，现进入 M5 Dogfooding 自用验收与开源发布准备）。本项目严格遵循 **Doc-First & Test-First** 工程流程，详见 [AGENTS.md](AGENTS.md)。
 
 ## 核心特性
 
@@ -47,7 +47,7 @@
 | M1 | 开源仓库治理、全量设计文档迁移与测试规范建立 | `done` |
 | M2 | Mac 原生工程骨架、双全局热键、`NSPanel` 悬浮窗与 `screencapture` 集成 | `done` |
 | M3 | 核心路由协议、Keychain 凭据管理、重试队列与 Markdown / flomo / 自定义接口 | `done` |
-| M4 | X（BYOK + Intent 兜底）与即刻半自动出口，补全设置页与首次引导页 | `planned` |
+| M4 | X（BYOK + Intent 兜底）与即刻半自动出口，补全设置页与首次引导页 | `done` |
 | M5 | 两周 Dogfooding 自用验收与 GitHub 开源首版发布（`.dmg` / Homebrew Cask） | `planned` |
 
 ### 明确边界（Non-goals）
