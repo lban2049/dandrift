@@ -1036,7 +1036,7 @@ final class AppController {
 
         let hosting = NSHostingController(rootView: SettingsView(controller: self))
         let window = NSWindow(contentViewController: hosting)
-        window.title = "\(environment.displayName) 设置与权限"
+        window.title = "\(environment.displayName) 设置"
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.titlebarAppearsTransparent = true
         window.setContentSize(NSSize(width: 780, height: 560))

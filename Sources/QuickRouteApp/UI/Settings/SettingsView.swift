@@ -338,8 +338,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 SettingsPageHeader(
                     systemImage: "gearshape",
-                    title: "通用与快捷键",
-                    subtitle: "配置全局呼出热键、出口防误发记忆策略与临时媒体清理行为"
+                    title: "通用与快捷键"
                 )
 
                 SettingsSection("全局快捷键", systemImage: "command") {
@@ -351,7 +350,7 @@ struct SettingsView: View {
                 } content: {
                     SettingsRow(
                         title: "文字捕捉快捷键",
-                        subtitle: "随时呼出或隐藏快速捕捉浮窗，默认 Option + Space"
+                        subtitle: "呼出或隐藏捕捉浮窗"
                     ) {
                         KeyboardShortcuts.Recorder(for: .textCapture)
                     }
@@ -360,7 +359,7 @@ struct SettingsView: View {
 
                     SettingsRow(
                         title: "截图捕捉快捷键",
-                        subtitle: "框选区域截图并直接附加到浮窗，默认 Option + Shift + S"
+                        subtitle: "框选截图并附加到浮窗"
                     ) {
                         KeyboardShortcuts.Recorder(for: .screenshotCapture)
                     }
@@ -369,7 +368,7 @@ struct SettingsView: View {
                 SettingsSection("防误发与媒体策略", systemImage: "shield.lefthalf.filled") {
                     SettingsRow(
                         title: "私域出口记住上次勾选",
-                        subtitle: "Markdown、flomo 及私有自定义接口保留上次选择"
+                        subtitle: "Markdown、flomo 等私有出口保留上次选择"
                     ) {
                         Toggle(
                             "",
@@ -388,7 +387,7 @@ struct SettingsView: View {
 
                     SettingsRow(
                         title: "公域社交出口每次重置为未选",
-                        subtitle: "X、即刻及公开自定义接口每次开启新捕捉时默认不勾选，防止误发"
+                        subtitle: "X、即刻等公开出口每次默认不勾选"
                     ) {
                         Toggle(
                             "",
@@ -407,7 +406,7 @@ struct SettingsView: View {
 
                     SettingsRow(
                         title: "发送成功后自动清理临时截图文件",
-                        subtitle: "已存入待重试队列的图片附件会持续保留，直到重试成功或手动移除"
+                        subtitle: "待重试队列中的图片会保留至发送成功"
                     ) {
                         Toggle(
                             "",
@@ -434,14 +433,13 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 SettingsPageHeader(
                     systemImage: "lock.shield",
-                    title: "权限与关于",
-                    subtitle: "查看系统屏幕录制权限状态、本地隐私隔离路径与版本信息"
+                    title: "权限与关于"
                 )
 
-                SettingsSection("系统权限状态", systemImage: "camera.viewfinder") {
+                SettingsSection("系统权限", systemImage: "camera.viewfinder") {
                     SettingsRow(
                         title: "屏幕录制权限",
-                        subtitle: "仅在主动触发框选截图时使用；未授权时纯文本捕捉与 Cmd+V 贴图仍完全可用。"
+                        subtitle: "框选截图时需要"
                     ) {
                         HStack(spacing: 8) {
                             StatusPill(
@@ -464,47 +462,7 @@ struct SettingsView: View {
                     }
                 }
 
-                SettingsSection("零云存储与本地数据", systemImage: "externaldrive.badge.checkmark") {
-                    SettingsRow(
-                        title: "隐私架构承诺",
-                        subtitle: "所有 API Key、flomo Webhook 与敏感请求头均经 macOS Keychain 加密隔离保存。"
-                    ) {
-                        StatusPill(text: "零云存储 · 零遥测", color: .green)
-                    }
-
-                    SettingsCardDivider()
-
-                    SettingsRow(title: "运行环境") {
-                        HStack(spacing: 6) {
-                            if controller.environment.isDevelopment {
-                                DevEnvironmentBadge()
-                            }
-                            Text(controller.environment.displayName)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.primary)
-                        }
-                    }
-
-                    SettingsCardDivider()
-
-                    SettingsRow(title: "Keychain Service") {
-                        Text(controller.environment.keychainService)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-
-                    SettingsCardDivider()
-
-                    SettingsRow(title: "Bundle ID") {
-                        Text(controller.runtimeBundleIdentifier)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-
-                    SettingsCardDivider()
-
+                SettingsSection("本地数据", systemImage: "externaldrive.badge.checkmark") {
                     HStack(alignment: .center, spacing: 16) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("本地数据目录")
@@ -536,18 +494,14 @@ struct SettingsView: View {
 
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
-                                Text(controller.environment.isDevelopment ? "Dandrift Dev · 蒲絮" : "Dandrift · 蒲絮")
+                                Text("Dandrift · 蒲絮")
                                     .font(.system(size: 14, weight: .semibold))
                                 if controller.environment.isDevelopment {
                                     DevEnvironmentBadge()
                                 }
                             }
 
-                            Text("版本 v\(QuickRouteCoreInfo.version) · MIT 开源协议")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-
-                            Text("macOS 原生快捷捕捉与多出口分发工具")
+                            Text("v\(QuickRouteCoreInfo.version) · 一念吹起，多处落根")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -632,11 +586,11 @@ struct SettingsView: View {
 
 // MARK: - Shared Settings Page Header
 
-/// 设置右侧详情页顶部统一 Header（大图标 + 标题 + 副说明 + 可选右侧控件）。
+/// 设置右侧详情页顶部统一 Header（大图标 + 标题 + 可选副说明 + 可选右侧控件）。
 struct SettingsPageHeader<Trailing: View>: View {
     let systemImage: String
     let title: String
-    let subtitle: String
+    var subtitle: String? = nil
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
@@ -660,10 +614,12 @@ struct SettingsPageHeader<Trailing: View>: View {
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.primary)
 
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
 
             Spacer(minLength: 8)
@@ -674,7 +630,7 @@ struct SettingsPageHeader<Trailing: View>: View {
 }
 
 extension SettingsPageHeader where Trailing == EmptyView {
-    init(systemImage: String, title: String, subtitle: String) {
+    init(systemImage: String, title: String, subtitle: String? = nil) {
         self.systemImage = systemImage
         self.title = title
         self.subtitle = subtitle

@@ -97,10 +97,10 @@ struct MarkdownDestinationEditor: View {
                 DestinationEditorHeader(
                     destination: destination,
                     controller: controller,
-                    subtitle: "写入本地 Markdown 文件或 Obsidian Vault，支持按日追加与附件归档"
+                    subtitle: "写入本地 Markdown 文件或 Obsidian Vault"
                 )
 
-                SettingsSection("根目录授权", systemImage: "folder") {
+                SettingsSection("根目录", systemImage: "folder") {
                     HStack(alignment: .center, spacing: 12) {
                         Image(systemName: settings.rootDirectoryPath.isEmpty ? "folder.badge.questionmark" : "folder.fill")
                             .font(.system(size: 14))
@@ -108,13 +108,13 @@ struct MarkdownDestinationEditor: View {
                             .frame(width: 18)
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(settings.rootDirectoryPath.isEmpty ? "尚未选择 Markdown / Obsidian 根目录" : settings.rootDirectoryPath)
+                            Text(settings.rootDirectoryPath.isEmpty ? "尚未选择根目录" : settings.rootDirectoryPath)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(settings.rootDirectoryPath.isEmpty ? .orange : .primary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
 
-                            Text("支持选择本地 Obsidian Vault 或任意笔记文件夹，保存 Security-Scoped Bookmark 权限。")
+                            Text("支持 Obsidian Vault 或任意本地笔记文件夹")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         }
@@ -179,7 +179,7 @@ struct MarkdownDestinationEditor: View {
 
                 SettingsSection("条目模板与 Frontmatter", systemImage: "curlybraces") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("条目模板（支持 {{HH:mm}}、{{text}}、{{images}}、{{tags}}、{{date}}）")
+                        Text("模板变量：{{HH:mm}}、{{text}}、{{images}}、{{tags}}、{{date}}")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
 
@@ -195,7 +195,7 @@ struct MarkdownDestinationEditor: View {
 
                     SettingsRow(
                         title: "写入 YAML Frontmatter",
-                        subtitle: "仅在新建 Markdown 文件顶部插入 Frontmatter 元数据"
+                        subtitle: "仅在新建文件顶部插入"
                     ) {
                         Toggle("", isOn: $enableFrontmatter)
                             .toggleStyle(.switch)
@@ -216,7 +216,7 @@ struct MarkdownDestinationEditor: View {
 
                     SettingsRow(
                         title: "条目末尾自动追加 #标签 行",
-                        subtitle: "自动汇总正文中出现的标签并应用 appendTagsLine"
+                        subtitle: "自动汇总正文中的标签"
                     ) {
                         Toggle("", isOn: $settings.appendTagsLine)
                             .toggleStyle(.switch)
@@ -358,10 +358,10 @@ struct FlomoDestinationEditor: View {
                 DestinationEditorHeader(
                     destination: destination,
                     controller: controller,
-                    subtitle: "通过个人专属 Webhook 快速写入 flomo 浮墨笔记"
+                    subtitle: "通过专属 Webhook 写入 flomo 笔记"
                 )
 
-                SettingsSection("专属 Webhook 地址", systemImage: "key.fill") {
+                SettingsSection("Webhook", systemImage: "key.fill") {
                     SettingsInputRow(
                         "Webhook URL",
                         placeholder: "https://flomoapp.com/iwh/...",
@@ -386,37 +386,11 @@ struct FlomoDestinationEditor: View {
                     .onSubmit {
                         Task { await saveSecretOnly() }
                     }
-
-                    SettingsCardDivider()
-
-                    SettingsRow(
-                        title: "系统钥匙串隔离存储",
-                        subtitle: "Webhook URL 仅存入 macOS Keychain（键：\(settings.webhookKeychainKey)），绝不明文写入 config.json。"
-                    ) {
-                        StatusPill(text: "Keychain 加密", color: .green)
-                    }
                 }
 
-                HStack(alignment: .top, spacing: 9) {
-                    Image(systemName: "info.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.orange)
-                        .padding(.top, 1)
-                    Text("官方 Webhook 仅接收文本，带图时将发出警告并仅发送文字。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.orange.opacity(0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
-                )
+                Text("官方 Webhook 仅支持纯文本，带图时将仅发送文字")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
 
                 if let statusMessage {
                     DiagnosticBanner(message: statusMessage, isError: statusIsError)
@@ -472,7 +446,7 @@ struct FlomoDestinationEditor: View {
             updated.settings = .flomo(settings)
             await controller.saveDestination(updated)
             hasUnsavedEdits = false
-            statusMessage = trimmed.isEmpty ? "已从系统钥匙串清除 flomo Webhook" : "Webhook 已加密保存到系统钥匙串"
+            statusMessage = trimmed.isEmpty ? "已清除 flomo Webhook" : "Webhook 已保存"
             statusIsError = false
         } catch {
             statusMessage = error.localizedDescription
@@ -558,7 +532,7 @@ struct CustomWebhookDestinationEditor: View {
                 DestinationEditorHeader(
                     destination: destination,
                     controller: controller,
-                    subtitle: "连接个人站点、Memos、Notion Proxy 或任意 REST HTTP 接口",
+                    subtitle: "连接个人站点或任意 REST HTTP 接口",
                     overrideName: name,
                     overrideIsPublicChannel: isPublicChannel
                 )
@@ -603,7 +577,7 @@ struct CustomWebhookDestinationEditor: View {
 
             SettingsRow(
                 title: "公开渠道保护",
-                subtitle: "开启后每次打开捕捉浮窗默认不自动勾选，防误发"
+                subtitle: "开启后每次打开浮窗默认不勾选"
             ) {
                 Toggle("", isOn: $isPublicChannel)
                     .toggleStyle(.switch)
@@ -651,8 +625,7 @@ struct CustomWebhookDestinationEditor: View {
         } content: {
             if settings.headers.isEmpty {
                 SettingsRow(
-                    title: "暂无自定义请求头",
-                    subtitle: "可点击右上角添加自定义 Header 或一键填入浏览器 User-Agent"
+                    title: "暂无自定义请求头"
                 ) {
                     EmptyView()
                 }
@@ -697,7 +670,7 @@ struct CustomWebhookDestinationEditor: View {
             Group {
                 if isSecret {
                     SecureField(
-                        "敏感值（存入钥匙串）",
+                        "Header Value",
                         text: Binding(
                             get: { secretHeaderValues[entryID] ?? "" },
                             set: { secretHeaderValues[entryID] = $0 }
@@ -724,7 +697,7 @@ struct CustomWebhookDestinationEditor: View {
             .toggleStyle(.button)
             .controlSize(.small)
             .frame(width: 34)
-            .help("标记为敏感字段（值存入系统 Keychain，不写入 config.json）")
+            .help("标记为敏感字段")
 
             Button {
                 removeHeader(id: entryID)
@@ -745,7 +718,7 @@ struct CustomWebhookDestinationEditor: View {
         SettingsSection("两步媒体上传（可选）", systemImage: "photo.on.rectangle") {
             SettingsRow(
                 title: "启用两步图片上传",
-                subtitle: "先 POST 图片文件提取返回字段中的 URL，再渲染主请求模板"
+                subtitle: "先上传图片获取 URL，再发送主请求"
             ) {
                 Toggle("", isOn: $settings.mediaUploadStep.isEnabled)
                     .toggleStyle(.switch)
@@ -863,7 +836,7 @@ struct CustomWebhookDestinationEditor: View {
                 Button("保存配置") {
                     Task {
                         if await persistAll() != nil {
-                            diagnosticMessage = "配置与敏感请求头已安全保存"
+                            diagnosticMessage = "配置已保存"
                             diagnosticIsError = false
                             isDiagnosticsExpanded = true
                         }
@@ -896,7 +869,7 @@ struct CustomWebhookDestinationEditor: View {
                             )
                             .padding(.top, 8)
                         } else {
-                            Text("点击「发送测试请求」后，将在此展示 HTTP 状态码与截断响应体摘要（敏感请求头已自动脱敏）。")
+                            Text("发送测试请求后将在此显示响应状态与摘要")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                                 .padding(.top, 6)
@@ -1056,7 +1029,6 @@ struct XDestinationEditor: View {
 
     @State private var settings: XDestinationSettings
     @State private var hasCredentials = false
-    @State private var hasRefreshToken = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var isAuthorizing = false
@@ -1078,22 +1050,22 @@ struct XDestinationEditor: View {
                 DestinationEditorHeader(
                     destination: destination,
                     controller: controller,
-                    subtitle: "支持零密钥网页 Intent 兜底或 OAuth 2.0 PKCE 直发 X API v2"
+                    subtitle: "支持网页发帖或 OAuth 2.0 直发"
                 )
 
                 SettingsSection("发送模式", systemImage: "paperplane") {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("发送模式", selection: $settings.mode) {
-                            Text("网页 Intent 零 Key 兜底").tag(XDestinationSettings.Mode.webIntent)
-                            Text("OAuth 2.0 PKCE 直发 (BYOK)").tag(XDestinationSettings.Mode.oauth2PKCE)
+                            Text("网页 Intent").tag(XDestinationSettings.Mode.webIntent)
+                            Text("OAuth 2.0 直发").tag(XDestinationSettings.Mode.oauth2PKCE)
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
 
                         Text(
                             settings.mode == .oauth2PKCE
-                                ? "使用你自己的 X Developer App Client ID，通过系统原生 ASWebAuthenticationSession 授权并直发 X API v2（支持最多 4 张图片直传与 401 自动刷新）。"
-                                : "无需任何 API Key：提交后自动在默认浏览器打开 x.com/intent/post 并预填正文；若附带图片则自动复制首图到剪贴板。"
+                                ? "使用自己的 X App Client ID 授权直发（支持图文）"
+                                : "无需 API Key，打开网页预填正文；带图时自动复制首图"
                         )
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
@@ -1105,8 +1077,6 @@ struct XDestinationEditor: View {
                 if settings.mode == .oauth2PKCE {
                     oauthConfigurationSection
                     oauthCredentialsSection
-                } else {
-                    webIntentSummarySection
                 }
 
                 if let statusMessage {
@@ -1154,17 +1124,17 @@ struct XDestinationEditor: View {
     }
 
     private var oauthConfigurationSection: some View {
-        SettingsSection("OAuth 2.0 PKCE 应用参数", systemImage: "app.badge.checkmark") {
+        SettingsSection("应用配置", systemImage: "app.badge.checkmark") {
             SettingsInputRow(
                 "Client ID",
-                placeholder: "输入 X Developer App Client ID",
+                placeholder: "X Developer App Client ID",
                 text: $settings.clientID
             )
 
             SettingsCardDivider()
 
             SettingsInputRow(
-                "Redirect URI",
+                "回调地址",
                 placeholder: "quickroute://oauth/x",
                 text: $settings.oauthRedirectURI
             ) {
@@ -1176,28 +1146,16 @@ struct XDestinationEditor: View {
                     .buttonStyle(.bordered)
                 }
             }
-
-            SettingsCardDivider()
-
-            SettingsRow(
-                title: "Developer Portal 回调设置",
-                subtitle: "请将 App Type 设为 Native App，并将 Callback URI 配置为 \(settings.oauthRedirectURI.isEmpty ? "quickroute://oauth/x" : settings.oauthRedirectURI)。"
-            ) {
-                EmptyView()
-            }
         }
     }
 
     private var oauthCredentialsSection: some View {
-        SettingsSection("Keychain 授权状态", systemImage: "lock.fill") {
+        SettingsSection("授权状态", systemImage: "lock.fill") {
             SettingsRow(
-                title: hasCredentials
-                    ? (hasRefreshToken ? "已授权（Access + Refresh Token）" : "已授权（Access Token）")
-                    : "未授权",
-                subtitle: "权限范围：tweet.write、users.read、media.write、offline.access；Token 仅存 macOS Keychain。"
+                title: hasCredentials ? "已授权" : "未授权"
             ) {
                 StatusPill(
-                    text: hasCredentials ? "凭据就绪" : "需授权",
+                    text: hasCredentials ? "已授权" : "未授权",
                     color: hasCredentials ? .green : .orange
                 )
             }
@@ -1237,38 +1195,8 @@ struct XDestinationEditor: View {
         }
     }
 
-    private var webIntentSummarySection: some View {
-        SettingsSection("网页 Intent 工作流", systemImage: "safari") {
-            SettingsRow(
-                title: "零密钥即开即用",
-                subtitle: "勾选 X 提交后，将在默认浏览器打开发帖页并带入完整正文。"
-            ) {
-                EmptyView()
-            }
-
-            SettingsCardDivider()
-
-            SettingsRow(
-                title: "带图自动兜底",
-                subtitle: "若包含图片附件，会自动把首图写入系统剪贴板，在网页内按 Cmd+V 即可贴图。"
-            ) {
-                EmptyView()
-            }
-
-            SettingsCardDivider()
-
-            SettingsRow(
-                title: "状态回执诚实标识",
-                subtitle: "网页 Intent 移交后回执记为「半自动移交」，不会伪装为 API 直发成功。"
-            ) {
-                EmptyView()
-            }
-        }
-    }
-
     private func refreshCredentialStatus() {
         hasCredentials = controller.hasXCredentials(for: destination)
-        hasRefreshToken = controller.hasXRefreshToken(for: destination)
     }
 
     private func currentDestinationConfig() -> DestinationConfig {
@@ -1294,9 +1222,8 @@ struct XDestinationEditor: View {
 
         let config = currentDestinationConfig()
         do {
-            let token = try await controller.authorizeXDestination(config)
-            let refreshHint = (token.refreshToken?.isEmpty == false) ? "（含自动续期 Refresh Token）" : ""
-            statusMessage = "X OAuth 授权成功，凭据已写入系统 Keychain\(refreshHint)"
+            _ = try await controller.authorizeXDestination(config)
+            statusMessage = "X 授权成功"
             statusIsError = false
         } catch {
             statusMessage = error.localizedDescription
@@ -1308,7 +1235,7 @@ struct XDestinationEditor: View {
         do {
             try controller.clearXCredentials(for: destination)
             refreshCredentialStatus()
-            statusMessage = "已从系统钥匙串清除 X OAuth 凭据"
+            statusMessage = "已清除 X 授权"
             statusIsError = false
         } catch {
             statusMessage = error.localizedDescription
@@ -1364,40 +1291,13 @@ struct JikeDestinationEditor: View {
                 DestinationEditorHeader(
                     destination: destination,
                     controller: controller,
-                    subtitle: "零风控半自动分发：按策略复制内容并跳转 web.okjike.com 粘贴发布"
+                    subtitle: "复制内容并跳转即刻网页版粘贴发布"
                 )
 
-                SettingsSection("零风控半自动分发说明", systemImage: "checkmark.shield") {
-                    SettingsRow(
-                        title: "不抓包、不保存 Cookie",
-                        subtitle: "避免即刻账号触发风控或非官方接口失效。"
-                    ) {
-                        StatusPill(text: "零风控", color: .green)
-                    }
-
-                    SettingsCardDivider()
-
-                    SettingsRow(
-                        title: "剪贴板接力 + 网页直达",
-                        subtitle: "提交后按策略将正文或首图写入剪贴板，并自动跳转 https://web.okjike.com 供粘贴发布。"
-                    ) {
-                        EmptyView()
-                    }
-
-                    SettingsCardDivider()
-
-                    SettingsRow(
-                        title: "回执记录与防误发保护",
-                        subtitle: "回执严格记录为「半自动移交」，并默认受公域重置保护。"
-                    ) {
-                        EmptyView()
-                    }
-                }
-
-                SettingsSection("剪贴板与浏览器行为", systemImage: "doc.on.clipboard") {
+                SettingsSection("剪贴板与浏览器", systemImage: "doc.on.clipboard") {
                     SettingsRow(
                         title: "自动打开浏览器",
-                        subtitle: "提交后在默认浏览器打开 https://web.okjike.com"
+                        subtitle: "提交后打开 web.okjike.com"
                     ) {
                         Toggle("", isOn: $settings.autoOpenBrowser)
                             .toggleStyle(.switch)
@@ -1407,10 +1307,10 @@ struct JikeDestinationEditor: View {
                     SettingsCardDivider()
 
                     SettingsRow(
-                        title: "带图时剪贴板写入策略",
+                        title: "带图剪贴板策略",
                         subtitle: settings.imageClipboardStrategy == .preferText
-                            ? "图文并存时优先复制完整文案，图片可在网页中手动拖入或粘贴。"
-                            : "图文并存时优先复制第一张图片（纯图片无文字时始终复制首图）。"
+                            ? "图文并存时优先复制文字"
+                            : "图文并存时优先复制首图"
                     ) {
                         Picker("带图剪贴板策略", selection: $settings.imageClipboardStrategy) {
                             Text("优先复制文字").tag(JikeDestinationSettings.ImageClipboardStrategy.preferText)
