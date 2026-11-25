@@ -23,11 +23,9 @@ public struct StoredConfiguration: Codable, Equatable, Sendable {
 /// 在将配置写入磁盘前，所有 `isSecret == true` 的自定义 Header 明文值都会强制写入 `KeychainStoring`，
 /// 并在落盘 JSON 中清空明文 `value`，仅保留 `keychainKey` 引用键。
 public actor ConfigStore {
-    /// 默认配置目录（`~/Library/Application Support/QuickRoute`）。
+    /// 默认配置目录（按当前 `QuickRouteEnvironment` 自动隔离）。
     public static var defaultDirectoryURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport.appendingPathComponent("QuickRoute", isDirectory: true)
+        QuickRouteEnvironment.current.applicationSupportDirectoryURL()
     }
 
     /// 配置文件所在目录。

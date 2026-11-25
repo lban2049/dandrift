@@ -25,3 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 完成 M4 阶段工程落地：
   - 实现 `XAdapter`（OAuth 2.0 PKCE `S256`、`XTokenRefreshCoordinator` 并发 `401` 单飞防重入刷新、X API v2 `/2/media/upload` + `/2/tweets` 两步发布与 `x.com/intent/post` 零 Key 兜底，`TC-X-01..07`）与 `JikeAdapter`（零风控剪贴板 + `web.okjike.com` 半自动移交，`TC-JIKE-01..04`）。
   - 全 5 个内置出口接入 `AdapterRegistry`；新增 `XOAuthSessionController`（原生 `ASWebAuthenticationSession` OAuth 授权）、补全 `P5` 设置页 X 与即刻配置表单、浮窗外链语义提示，以及 `P6` 首次启动 3 步引导页（`OnboardingView`）。
+- 完善开发环境与发布环境彻底隔离：
+  - 新增 `QuickRouteEnvironment`（`.development` / `.release`）自动隔离应用配置目录（`QuickRoute-Dev` vs `QuickRoute`）、缓存目录与 Keychain Service，开发版在菜单栏、浮窗与设置页展示 `DEV` 徽标。
+  - `scripts/build-app.sh` 默认产出开发环境 `./build/QuickRoute-Dev.app`；`scripts/install-app.sh` 默认先运行 `./scripts/run-tests.sh` 门禁，再以 `APP_ENV=release` 发布稳定版至 `/Applications/QuickRoute.app`。

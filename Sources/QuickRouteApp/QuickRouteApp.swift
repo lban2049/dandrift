@@ -10,6 +10,13 @@ struct QuickRouteApp: App {
 
     var body: some Scene {
         MenuBarExtra {
+            if controller.environment.isDevelopment {
+                Text("开发环境 · 数据独立存于 \(controller.environment.applicationSupportDirectoryName)")
+                    .font(.caption)
+
+                Divider()
+            }
+
             Button {
                 controller.openTextCapture()
             } label: {
@@ -54,20 +61,27 @@ struct QuickRouteApp: App {
 
             Divider()
 
-            Text("QuickRoute v\(QuickRouteCoreInfo.version) · 零云存储")
+            Text("\(controller.environment.displayName) v\(QuickRouteCoreInfo.version) · 零云存储")
                 .font(.caption)
 
-            Button("退出 QuickRoute") {
+            Button("退出 \(controller.environment.displayName)") {
                 NSApplication.shared.terminate(nil)
             }
             .keyboardShortcut("q", modifiers: .command)
         } label: {
-            if controller.displayPendingRetryCount > 0 {
+            if controller.environment.isDevelopment || controller.displayPendingRetryCount > 0 {
                 HStack(spacing: 3) {
                     Image(systemName: "paperplane.fill")
-                    Text("\(controller.displayPendingRetryCount)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    if controller.environment.isDevelopment {
+                        Text("DEV")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    }
+                    if controller.displayPendingRetryCount > 0 {
+                        Text("\(controller.displayPendingRetryCount)")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    }
                 }
+                .accessibilityLabel(controller.environment.displayName)
             } else {
                 Label("QuickRoute", systemImage: "paperplane.fill")
             }

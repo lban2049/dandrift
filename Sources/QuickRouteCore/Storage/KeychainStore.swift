@@ -32,8 +32,8 @@ public final class KeychainStore: KeychainStoring, Sendable {
     public let service: String
 
     /// 创建系统 Keychain 存储实例。
-    /// - Parameter service: 钥匙串服务标识，默认 `"com.quickroute.app"`。
-    public init(service: String = "com.quickroute.app") {
+    /// - Parameter service: 钥匙串服务标识，默认按当前 `QuickRouteEnvironment` 自动隔离。
+    public init(service: String = QuickRouteEnvironment.current.keychainService) {
         self.service = service
     }
 

@@ -22,6 +22,7 @@ struct SystemWorkspaceOpener: WorkspaceOpening {
 final class AppController {
     static let shared = AppController()
 
+    let environment: QuickRouteEnvironment
     let keychainStore: KeychainStore
     let configStore: ConfigStore
     let retryQueueStore: RetryQueueStore
@@ -58,6 +59,14 @@ final class AppController {
         configStore.directoryURL.path
     }
 
+    var cachesDirectoryPath: String {
+        tempMediaStore.tmpDirectory.deletingLastPathComponent().path
+    }
+
+    var runtimeBundleIdentifier: String {
+        Bundle.main.bundleIdentifier ?? environment.bundleIdentifier
+    }
+
     private var hasBootstrapped = false
     private var bootstrapTask: Task<Void, Never>?
     private var isCapturingScreenshot = false
@@ -70,11 +79,19 @@ final class AppController {
     private var autoCloseTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
 
-    init() {
-        let keychain = KeychainStore()
-        let configStore = ConfigStore(keychain: keychain)
-        let retryQueueStore = RetryQueueStore()
-        let tempMediaStore = TempMediaStore()
+    init(environment: QuickRouteEnvironment = .current) {
+        let keychain = KeychainStore(service: environment.keychainService)
+        let configStore = ConfigStore(
+            directoryURL: environment.applicationSupportDirectoryURL(),
+            keychain: keychain
+        )
+        let retryQueueStore = RetryQueueStore(
+            directoryURL: environment.applicationSupportDirectoryURL()
+        )
+        let tempMediaStore = TempMediaStore(
+            tmpDirectory: environment.tmpMediaDirectoryURL(),
+            retryDirectory: environment.retryMediaDirectoryURL()
+        )
         let httpTransport = URLSessionHTTPTransport()
         let clipboardService = ClipboardService()
         let workspaceOpener = SystemWorkspaceOpener()
@@ -93,6 +110,7 @@ final class AppController {
             tempMediaStore: tempMediaStore
         )
 
+        self.environment = environment
         self.keychainStore = keychain
         self.configStore = configStore
         self.retryQueueStore = retryQueueStore
@@ -129,9 +147,12 @@ final class AppController {
         }
     }
 
-    /// 记录通过 `quickroute://` 传入的外部回调 URL（供 M3 OAuth 接入复用）。
+    /// 记录通过 `quickroute://` 或 `quickroute-dev://` 传入的外部回调 URL（供 OAuth 接入复用）。
     func handleIncomingURLs(_ urls: [URL]) {
-        guard let first = urls.first(where: { $0.scheme?.lowercased() == "quickroute" }) else {
+        guard let first = urls.first(where: {
+            guard let scheme = $0.scheme?.lowercased() else { return false }
+            return scheme == "quickroute" || scheme == "quickroute-dev"
+        }) else {
             return
         }
         lastReceivedCallbackURL = first
@@ -1004,7 +1025,7 @@ final class AppController {
 
         let hosting = NSHostingController(rootView: SettingsView(controller: self))
         let window = NSWindow(contentViewController: hosting)
-        window.title = "QuickRoute 设置与权限"
+        window.title = environment.isDevelopment ? "QuickRoute Dev 设置与权限" : "QuickRoute 设置与权限"
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.level = .floating
@@ -1045,7 +1066,7 @@ final class AppController {
 
         let hosting = NSHostingController(rootView: contentView)
         let window = NSWindow(contentViewController: hosting)
-        window.title = "欢迎使用 QuickRoute"
+        window.title = "欢迎使用 \(environment.displayName)"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
         window.level = .floating

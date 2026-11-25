@@ -25,11 +25,9 @@ public struct DraftRecoverySnapshot: Codable, Equatable, Sendable {
 
 /// 管理 `pending_retries.json`（失败待重试队列）与 `draft_recovery.json`（崩溃恢复草稿）的 Actor。
 public actor RetryQueueStore {
-    /// 默认存储目录（`~/Library/Application Support/QuickRoute`）。
+    /// 默认存储目录（按当前 `QuickRouteEnvironment` 自动隔离）。
     public static var defaultDirectoryURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport.appendingPathComponent("QuickRoute", isDirectory: true)
+        QuickRouteEnvironment.current.applicationSupportDirectoryURL()
     }
 
     /// 数据存储目录。

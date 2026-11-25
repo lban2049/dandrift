@@ -119,6 +119,21 @@ struct CapturePanelView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
 
+            if controller.environment.isDevelopment {
+                Text("DEV")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.18))
+                    .foregroundStyle(.orange)
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.75)
+                    )
+                    .help("开发环境 · 数据独立存于 \(controller.environment.applicationSupportDirectoryName)")
+            }
+
             if controller.displayPendingRetryCount > 0 {
                 Button {
                     controller.isQueuePopoverPresented.toggle()

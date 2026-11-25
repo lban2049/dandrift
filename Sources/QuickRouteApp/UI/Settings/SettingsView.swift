@@ -420,19 +420,53 @@ struct SettingsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
 
-                HStack {
-                    Text(controller.configDirectoryPath)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                Divider()
+                    .opacity(0.45)
 
-                    Spacer()
-
-                    Button("在 Finder 中打开") {
-                        controller.revealConfigDirectoryInFinder()
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text("运行环境:")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(controller.environment.displayName)
+                            .font(.system(size: 11, weight: .semibold))
+                        if controller.environment.isDevelopment {
+                            devEnvironmentBadge
+                        }
+                        Spacer()
+                        Text("Keychain: \(controller.environment.keychainService)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     }
-                    .controlSize(.small)
+
+                    HStack(spacing: 6) {
+                        Text("Bundle ID:")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(controller.runtimeBundleIdentifier)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("数据目录:")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(controller.configDirectoryPath)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+
+                        Spacer()
+
+                        Button("在 Finder 中打开") {
+                            controller.revealConfigDirectoryInFinder()
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
             .padding(6)
@@ -446,9 +480,14 @@ struct SettingsView: View {
         GroupBox {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("QuickRoute")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("版本 v\(QuickRouteCoreInfo.version) · MIT 开源协议")
+                    HStack(spacing: 6) {
+                        Text(controller.environment.displayName)
+                            .font(.system(size: 13, weight: .semibold))
+                        if controller.environment.isDevelopment {
+                            devEnvironmentBadge
+                        }
+                    }
+                    Text("版本 v\(QuickRouteCoreInfo.version) · \(controller.runtimeBundleIdentifier) · MIT 开源协议")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -467,6 +506,20 @@ struct SettingsView: View {
             Label("关于", systemImage: "info.circle")
                 .font(.system(size: 13, weight: .semibold))
         }
+    }
+
+    private var devEnvironmentBadge: some View {
+        Text("DEV")
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(Color.orange.opacity(0.18))
+            .foregroundStyle(.orange)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.75)
+            )
     }
 
     // MARK: - Helpers

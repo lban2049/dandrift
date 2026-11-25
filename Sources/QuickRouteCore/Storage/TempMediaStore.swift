@@ -6,22 +6,14 @@ import Foundation
 /// - 当发送产生失败项时，关联图片迁移至 `retryDirectory`（`Application Support/QuickRoute/retry-media`）以防止系统清理缓存误删。
 /// - 删除文件前统一比对活跃引用集合，确保被多个待重试项或草稿共享的图片在最后一条引用移除后才会被清理。
 public actor TempMediaStore {
-    /// 默认临时媒体目录（`~/Library/Caches/QuickRoute/tmp-media`）。
+    /// 默认临时媒体目录（按当前 `QuickRouteEnvironment` 自动隔离）。
     public static var defaultTmpDirectory: URL {
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Caches", isDirectory: true)
-        return caches
-            .appendingPathComponent("QuickRoute", isDirectory: true)
-            .appendingPathComponent("tmp-media", isDirectory: true)
+        QuickRouteEnvironment.current.tmpMediaDirectoryURL()
     }
 
-    /// 默认待重试媒体保护目录（`~/Library/Application Support/QuickRoute/retry-media`）。
+    /// 默认待重试媒体保护目录（按当前 `QuickRouteEnvironment` 自动隔离）。
     public static var defaultRetryDirectory: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
-        return appSupport
-            .appendingPathComponent("QuickRoute", isDirectory: true)
-            .appendingPathComponent("retry-media", isDirectory: true)
+        QuickRouteEnvironment.current.retryMediaDirectoryURL()
     }
 
     /// 临时截图存放目录。
