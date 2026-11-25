@@ -1,0 +1,1118 @@
+import CryptoKit
+import Foundation
+import QuickRouteCore
+
+/// PKCE（Proof Key for Code Exchange）Code Verifier 与 Code Challenge 配对模型。
+public struct XPKCEPair: Equatable, Sendable {
+    /// 供后续授权码换取 Token 使用的高熵随机 `code_verifier`。
+    public let codeVerifier: String
+
+    /// 基于 `S256`（SHA-256 + Base64URL 无填充）生成的 `code_challenge`。
+    public let codeChallenge: String
+
+    /// 创建一个 PKCE 参数对。
+    public init(codeVerifier: String, codeChallenge: String) {
+        self.codeVerifier = codeVerifier
+        self.codeChallenge = codeChallenge
+    }
+}
+
+/// X OAuth 2.0 Token 端点返回结构。
+public struct XOAuthTokenResponse: Codable, Equatable, Sendable {
+    /// Token 类型（通常为 `bearer`）。
+    public let tokenType: String?
+
+    /// Access Token 有效期（秒）。
+    public let expiresIn: Int?
+
+    /// OAuth 2.0 Bearer Access Token。
+    public let accessToken: String
+
+    /// 实际授予的权限作用域字符串。
+    public let scope: String?
+
+    /// 用于无感续期的 Refresh Token（申请 `offline.access` 时返回）。
+    public let refreshToken: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case tokenType = "token_type"
+        case expiresIn = "expires_in"
+        case accessToken = "access_token"
+        case scope
+        case refreshToken = "refresh_token"
+    }
+
+    /// 创建一个 OAuth 2.0 Token 响应模型。
+    public init(
+        tokenType: String? = nil,
+        expiresIn: Int? = nil,
+        accessToken: String,
+        scope: String? = nil,
+        refreshToken: String? = nil
+    ) {
+        self.tokenType = tokenType
+        self.expiresIn = expiresIn
+        self.accessToken = accessToken
+        self.scope = scope
+        self.refreshToken = refreshToken
+    }
+}
+
+/// X OAuth 2.0 PKCE 授权辅助工具（供设置页 `ASWebAuthenticationSession` 与适配器共用）。
+public enum XOAuthPKCE: Sendable {
+    /// X OAuth 2.0 网页授权端点。
+    public static let authorizationEndpoint = URL(string: "https://x.com/i/oauth2/authorize")!
+
+    /// X OAuth 2.0 Token 交换与刷新端点。
+    public static let tokenEndpoint = URL(string: "https://api.x.com/2/oauth2/token")!
+
+    /// X 发帖、用户信息校验、媒体上传与离线刷新所需默认 Scopes。
+    public static let defaultScopes: [String] = [
+        "tweet.write",
+        "users.read",
+        "media.write",
+        "offline.access"
+    ]
+
+    /// Keychain 中保存 X Access Token 的默认键名。
+    public static let defaultAccessTokenKeychainKey = "quickroute.x.oauth2.access_token"
+
+    /// Keychain 中保存 X Refresh Token 的默认键名。
+    public static let defaultRefreshTokenKeychainKey = "quickroute.x.oauth2.refresh_token"
+
+    /// 生成符合 RFC 7636 `S256` 规范的 PKCE `code_verifier` 与 `code_challenge`。
+    public static func generatePair() -> XPKCEPair {
+        let key = SymmetricKey(size: .bits256)
+        let verifierData = key.withUnsafeBytes { Data($0) }
+        let verifier = base64URLEncode(verifierData)
+        let challenge = codeChallenge(for: verifier)
+        return XPKCEPair(codeVerifier: verifier, codeChallenge: challenge)
+    }
+
+    /// 根据给定的 `code_verifier` 计算 `S256` `code_challenge`。
+    public static func codeChallenge(for codeVerifier: String) -> String {
+        let digest = SHA256.hash(data: Data(codeVerifier.utf8))
+        return base64URLEncode(Data(digest))
+    }
+
+    /// 构造用于 `ASWebAuthenticationSession` 的 X OAuth 2.0 PKCE 授权 URL。
+    public static func buildAuthorizationURL(
+        clientID: String,
+        redirectURI: String,
+        state: String,
+        codeChallenge: String,
+        scopes: [String] = defaultScopes
+    ) throws -> URL {
+        let trimmedClientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedClientID.isEmpty else {
+            throw AdapterError.invalidConfiguration(reason: "X OAuth 2.0 Client ID 不能为空。")
+        }
+
+        let trimmedRedirect = redirectURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidRedirectURI(trimmedRedirect) else {
+            throw AdapterError.invalidConfiguration(reason: "X OAuth 回调 URI 格式无效。")
+        }
+
+        let trimmedState = state.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedState.isEmpty else {
+            throw AdapterError.invalidConfiguration(reason: "OAuth state 参数不能为空。")
+        }
+
+        let trimmedChallenge = codeChallenge.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedChallenge.isEmpty else {
+            throw AdapterError.invalidConfiguration(reason: "PKCE code_challenge 不能为空。")
+        }
+
+        let effectiveScopes = scopes.isEmpty ? defaultScopes : scopes
+        var components = URLComponents(url: authorizationEndpoint, resolvingAgainstBaseURL: false)
+        components?.queryItems = [
+            URLQueryItem(name: "response_type", value: "code"),
+            URLQueryItem(name: "client_id", value: trimmedClientID),
+            URLQueryItem(name: "redirect_uri", value: trimmedRedirect),
+            URLQueryItem(name: "scope", value: effectiveScopes.joined(separator: " ")),
+            URLQueryItem(name: "state", value: trimmedState),
+            URLQueryItem(name: "code_challenge", value: trimmedChallenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256")
+        ]
+
+        guard let url = components?.url else {
+            throw AdapterError.encodingError(reason: "无法构造 X OAuth 2.0 授权 URL。")
+        }
+        return url
+    }
+
+    /// 使用授权回调获取的 `code` 换取 Access/Refresh Token，并自动持久化到 Keychain。
+    @discardableResult
+    public static func exchangeAuthorizationCode(
+        _ code: String,
+        clientID: String,
+        redirectURI: String,
+        codeVerifier: String,
+        httpTransport: any HTTPTransport,
+        keychain: any KeychainStoring,
+        accessTokenKeychainKey: String = defaultAccessTokenKeychainKey,
+        refreshTokenKeychainKey: String = defaultRefreshTokenKeychainKey
+    ) async throws -> XOAuthTokenResponse {
+        let trimmedCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedClientID = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedRedirect = redirectURI.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVerifier = codeVerifier.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !trimmedCode.isEmpty,
+              !trimmedClientID.isEmpty,
+              isValidRedirectURI(trimmedRedirect),
+              !trimmedVerifier.isEmpty
+        else {
+            throw AdapterError.invalidConfiguration(reason: "换取 X OAuth Token 所需参数不完整。")
+        }
+
+        let request = buildFormTokenRequest(parameters: [
+            ("grant_type", "authorization_code"),
+            ("code", trimmedCode),
+            ("client_id", trimmedClientID),
+            ("redirect_uri", trimmedRedirect),
+            ("code_verifier", trimmedVerifier)
+        ])
+
+        let response = try await XHTTPHelpers.send(
+            request,
+            via: httpTransport,
+            secretsToRedact: [trimmedCode, trimmedVerifier]
+        )
+
+        guard (200...299).contains(response.statusCode) else {
+            let detail = XHTTPHelpers.extractErrorDetail(
+                from: response.body,
+                secretsToRedact: [trimmedCode, trimmedVerifier]
+            )
+            if response.statusCode == 400 || response.statusCode == 401 || response.statusCode == 403 {
+                throw AdapterError.unauthorized(message: detail.isEmpty ? "X OAuth 授权码换取 Token 失败。" : detail)
+            }
+            throw AdapterError.serverError(statusCode: response.statusCode, bodySnippet: detail)
+        }
+
+        let tokenResponse = try decodeAndPersistTokens(
+            from: response.body,
+            keychain: keychain,
+            accessTokenKeychainKey: accessTokenKeychainKey,
+            refreshTokenKeychainKey: refreshTokenKeychainKey,
+            secretsToRedact: [trimmedCode, trimmedVerifier]
+        )
+        return tokenResponse
+    }
+
+    /// 从 Keychain 中清除已保存的 X Access Token 与 Refresh Token。
+    public static func clearTokens(
+        keychain: any KeychainStoring,
+        accessTokenKeychainKey: String = defaultAccessTokenKeychainKey,
+        refreshTokenKeychainKey: String = defaultRefreshTokenKeychainKey
+    ) throws {
+        try keychain.delete(forKey: accessTokenKeychainKey)
+        try keychain.delete(forKey: refreshTokenKeychainKey)
+    }
+
+    static func decodeAndPersistTokens(
+        from data: Data,
+        keychain: any KeychainStoring,
+        accessTokenKeychainKey: String,
+        refreshTokenKeychainKey: String,
+        secretsToRedact: [String]
+    ) throws -> XOAuthTokenResponse {
+        let decoded: XOAuthTokenResponse
+        do {
+            decoded = try JSONDecoder().decode(XOAuthTokenResponse.self, from: data)
+        } catch {
+            let snippet = XHTTPHelpers.sanitizeRawBody(data, secretsToRedact: secretsToRedact)
+            throw AdapterError.unauthorized(
+                message: snippet.isEmpty ? "X OAuth Token 响应解析失败。" : snippet
+            )
+        }
+
+        let accessToken = decoded.accessToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !accessToken.isEmpty else {
+            throw AdapterError.unauthorized(message: "X OAuth 响应未返回有效 Access Token。")
+        }
+
+        do {
+            try keychain.set(accessToken, forKey: accessTokenKeychainKey)
+            if let refresh = decoded.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !refresh.isEmpty {
+                try keychain.set(refresh, forKey: refreshTokenKeychainKey)
+            }
+        } catch {
+            throw AdapterError.fileSystemError(reason: "写入 X Keychain 凭据失败：\(error.localizedDescription)")
+        }
+
+        return XOAuthTokenResponse(
+            tokenType: decoded.tokenType,
+            expiresIn: decoded.expiresIn,
+            accessToken: accessToken,
+            scope: decoded.scope,
+            refreshToken: decoded.refreshToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    static func buildFormTokenRequest(parameters: [(String, String)]) -> URLRequest {
+        var request = URLRequest(url: tokenEndpoint)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let encoded = parameters
+            .map { "\(formURLEncode($0.0))=\(formURLEncode($0.1))" }
+            .joined(separator: "&")
+        request.httpBody = Data(encoded.utf8)
+        return request
+    }
+
+    static func isValidRedirectURI(_ uri: String) -> Bool {
+        guard !uri.isEmpty,
+              let components = URLComponents(string: uri),
+              let scheme = components.scheme?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !scheme.isEmpty
+        else {
+            return false
+        }
+        let hasHostOrPath = !(components.host ?? "").isEmpty || !components.path.isEmpty
+        return hasHostOrPath
+    }
+
+    private static func base64URLEncode(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func formURLEncode(_ value: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+}
+
+/// X OAuth 2.0 Token 并发刷新防重入协调器。
+///
+/// 当多个并发请求同时收到 `401 Unauthorized` 时，合并为一个单飞刷新任务（Single-Flight），
+/// 并在 Keychain 已被先前刷新更新时直接复用新 Token，确保最多仅发起一次 `refresh_token` 请求。
+public actor XTokenRefreshCoordinator {
+    private var inFlightTask: Task<String, Error>?
+
+    /// 创建一个 Token 刷新协调器。
+    public init() {}
+
+    /// 刷新失效的 X Access Token 并写入 Keychain；并发调用会自动合并为单次刷新请求。
+    public func refreshAccessToken(
+        failedToken: String,
+        clientID: String,
+        keychain: any KeychainStoring,
+        httpTransport: any HTTPTransport,
+        accessTokenKeychainKey: String = XOAuthPKCE.defaultAccessTokenKeychainKey,
+        refreshTokenKeychainKey: String = XOAuthPKCE.defaultRefreshTokenKeychainKey
+    ) async throws -> String {
+        if let inFlightTask {
+            return try await inFlightTask.value
+        }
+
+        if let currentToken = try keychain.get(forKey: accessTokenKeychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !currentToken.isEmpty,
+           currentToken != failedToken {
+            return currentToken
+        }
+
+        let task = Task<String, Error> {
+            try await Self.performRefresh(
+                failedToken: failedToken,
+                clientID: clientID,
+                keychain: keychain,
+                httpTransport: httpTransport,
+                accessTokenKeychainKey: accessTokenKeychainKey,
+                refreshTokenKeychainKey: refreshTokenKeychainKey
+            )
+        }
+        self.inFlightTask = task
+
+        do {
+            let newToken = try await task.value
+            self.inFlightTask = nil
+            return newToken
+        } catch {
+            self.inFlightTask = nil
+            throw error
+        }
+    }
+
+    private static func performRefresh(
+        failedToken: String,
+        clientID: String,
+        keychain: any KeychainStoring,
+        httpTransport: any HTTPTransport,
+        accessTokenKeychainKey: String,
+        refreshTokenKeychainKey: String
+    ) async throws -> String {
+        let refreshToken = try keychain.get(forKey: refreshTokenKeychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !refreshToken.isEmpty else {
+            throw AdapterError.unauthorized(message: "Access Token 已过期且缺少 Refresh Token，请重新登录 X。")
+        }
+
+        let secrets = [failedToken, refreshToken]
+        let request = XOAuthPKCE.buildFormTokenRequest(parameters: [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refreshToken),
+            ("client_id", clientID)
+        ])
+
+        let response: HTTPResponseData
+        do {
+            response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: secrets)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as AdapterError {
+            throw mapRefreshFailure(error, secretsToRedact: secrets)
+        } catch {
+            let reason = XHTTPHelpers.sanitize(error.localizedDescription, secretsToRedact: secrets)
+            throw AdapterError.unauthorized(message: reason.isEmpty ? "X Token 刷新失败。" : reason)
+        }
+
+        guard (200...299).contains(response.statusCode) else {
+            let detail = XHTTPHelpers.extractErrorDetail(from: response.body, secretsToRedact: secrets)
+            let message = detail.isEmpty
+                ? "X Token 刷新失败（HTTP \(response.statusCode)）。"
+                : detail
+            throw AdapterError.unauthorized(message: message)
+        }
+
+        let updated = try XOAuthPKCE.decodeAndPersistTokens(
+            from: response.body,
+            keychain: keychain,
+            accessTokenKeychainKey: accessTokenKeychainKey,
+            refreshTokenKeychainKey: refreshTokenKeychainKey,
+            secretsToRedact: secrets
+        )
+        return updated.accessToken
+    }
+
+    private static func mapRefreshFailure(_ error: AdapterError, secretsToRedact: [String]) -> AdapterError {
+        switch error {
+        case let .unauthorized(message):
+            return .unauthorized(message: XHTTPHelpers.sanitize(message, secretsToRedact: secretsToRedact))
+        case let .serverError(statusCode, bodySnippet):
+            let detail = XHTTPHelpers.sanitize(bodySnippet, secretsToRedact: secretsToRedact)
+            return .unauthorized(
+                message: detail.isEmpty ? "X Token 刷新失败（HTTP \(statusCode)）。" : detail
+            )
+        case .networkTimeout:
+            return .unauthorized(message: "X Token 刷新请求超时，请重新授权或稍后重试。")
+        default:
+            let detail = XHTTPHelpers.sanitize(error.localizedDescription, secretsToRedact: secretsToRedact)
+            return .unauthorized(message: detail)
+        }
+    }
+}
+
+/// X 平台分发适配器，支持 BYOK（OAuth 2.0 PKCE + X API v2）与零 Key 网页 Intent 兜底两种模式。
+public struct XAdapter: DestinationAdapter, Sendable {
+    private static let usersMeURL = URL(string: "https://api.x.com/2/users/me")!
+    private static let mediaUploadURL = URL(string: "https://api.x.com/2/media/upload")!
+    private static let tweetsURL = URL(string: "https://api.x.com/2/tweets")!
+    private static let webIntentBaseURL = "https://x.com/intent/post"
+    private static let maxImagesPerTweet = 4
+
+    private enum ResolvedMode: Sendable {
+        case oauth2PKCE(clientID: String, redirectURI: String, accessToken: String)
+        case webIntent
+    }
+
+    private struct TweetCreateBody: Encodable, Sendable {
+        struct Media: Encodable, Sendable {
+            let mediaIDs: [String]
+
+            private enum CodingKeys: String, CodingKey {
+                case mediaIDs = "media_ids"
+            }
+        }
+
+        let text: String?
+        let media: Media?
+    }
+
+    private struct TweetCreateResponse: Decodable, Sendable {
+        struct TweetData: Decodable, Sendable {
+            let id: String
+        }
+
+        let data: TweetData?
+    }
+
+    private struct UserMeResponse: Decodable, Sendable {
+        struct UserData: Decodable, Sendable {
+            let id: String?
+            let name: String?
+            let username: String?
+        }
+
+        let data: UserData?
+    }
+
+    /// 对应 `DestinationConfig` 实例。
+    public let config: DestinationConfig
+
+    private let keychain: any KeychainStoring
+    private let httpTransport: any HTTPTransport
+    private let clipboard: any ClipboardServicing
+    private let workspace: any WorkspaceOpening
+    private let dateProvider: any DateProviding
+    private let tokenRefreshCoordinator: XTokenRefreshCoordinator
+    private let accessTokenKeychainKey: String
+    private let refreshTokenKeychainKey: String
+
+    /// 对应 `DestinationConfig` 实例的唯一标识。
+    public var id: UUID {
+        config.id
+    }
+
+    /// 出口类型（固定为 `.x`）。
+    public var kind: DestinationKind {
+        .x
+    }
+
+    /// 用户可见出口名称。
+    public var displayName: String {
+        config.name
+    }
+
+    /// 是否属于公域社交出口。
+    public var isPublicChannel: Bool {
+        config.isPublicChannel
+    }
+
+    /// 当前配置是否支持图片附件（BYOK 支持最多 4 张直传，网页 Intent 支持首图写入剪贴板）。
+    public var supportsImages: Bool {
+        guard config.kind == .x, case .x = config.settings else {
+            return false
+        }
+        return true
+    }
+
+    /// 创建一个 X 出口适配器实例。
+    /// - Parameters:
+    ///   - config: 目标出口配置（`kind` 需为 `.x`）。
+    ///   - keychain: Keychain 凭据存取服务。
+    ///   - httpTransport: HTTP 请求传输层。
+    ///   - clipboard: 剪贴板写入服务（网页 Intent 兜底时写入首图）。
+    ///   - workspace: 外部浏览器打开服务（网页 Intent 兜底）。
+    ///   - dateProvider: 时间提供者，默认注入 `SystemDateProvider`。
+    ///   - tokenRefreshCoordinator: 并发 401 刷新防重入协调器。
+    ///   - accessTokenKeychainKey: Access Token 在 Keychain 中的键名。
+    ///   - refreshTokenKeychainKey: Refresh Token 在 Keychain 中的键名。
+    public init(
+        config: DestinationConfig,
+        keychain: any KeychainStoring,
+        httpTransport: any HTTPTransport,
+        clipboard: any ClipboardServicing,
+        workspace: any WorkspaceOpening,
+        dateProvider: any DateProviding = SystemDateProvider(),
+        tokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator(),
+        accessTokenKeychainKey: String = XOAuthPKCE.defaultAccessTokenKeychainKey,
+        refreshTokenKeychainKey: String = XOAuthPKCE.defaultRefreshTokenKeychainKey
+    ) {
+        self.config = config
+        self.keychain = keychain
+        self.httpTransport = httpTransport
+        self.clipboard = clipboard
+        self.workspace = workspace
+        self.dateProvider = dateProvider
+        self.tokenRefreshCoordinator = tokenRefreshCoordinator
+        self.accessTokenKeychainKey = accessTokenKeychainKey
+        self.refreshTokenKeychainKey = refreshTokenKeychainKey
+    }
+
+    /// 使用 `AdapterDependencies` 从 `DestinationConfig` 构造适配器；当类型不匹配时返回 `nil`。
+    public init?(
+        config: DestinationConfig,
+        dependencies: AdapterDependencies,
+        tokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator()
+    ) {
+        guard config.kind == .x, case .x = config.settings else {
+            return nil
+        }
+        self.init(
+            config: config,
+            keychain: dependencies.keychain,
+            httpTransport: dependencies.httpTransport,
+            clipboard: dependencies.clipboard,
+            workspace: dependencies.workspace,
+            dateProvider: dependencies.dateProvider,
+            tokenRefreshCoordinator: tokenRefreshCoordinator
+        )
+    }
+
+    /// 校验当前 X 模式与 OAuth 凭据完整性；`.webIntent` 模式无需密钥即可通过。
+    public func validateConfiguration() throws {
+        _ = try resolveConfiguration()
+    }
+
+    /// 执行轻量连接或配置可用性检查，并返回状态说明文本。
+    public func testConnection() async throws -> String {
+        switch try resolveConfiguration() {
+        case .webIntent:
+            return "X 网页 Intent 兜底模式已就绪（无需 API 密钥）。"
+        case let .oauth2PKCE(clientID, _, accessToken):
+            var request = URLRequest(url: Self.usersMeURL)
+            request.httpMethod = "GET"
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            let (response, secrets) = try await performAuthorizedRequest(
+                request,
+                initialToken: accessToken,
+                clientID: clientID
+            )
+            try validateAPIResponse(response, secretsToRedact: secrets)
+
+            if let userResponse = try? JSONDecoder().decode(UserMeResponse.self, from: response.body),
+               let username = userResponse.data?.username?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !username.isEmpty {
+                return "X OAuth 连接成功（@\(username)）。"
+            }
+            return "X OAuth 连接成功。"
+        }
+    }
+
+    /// 将捕捉载荷发送到 X（BYOK 直发或网页 Intent 兜底）并返回回执。
+    public func send(payload: CapturePayload) async throws -> PublishReceipt {
+        guard payload.hasContent else {
+            throw AdapterError.emptyPayload
+        }
+
+        switch try resolveConfiguration() {
+        case let .oauth2PKCE(clientID, _, accessToken):
+            return try await sendViaBYOK(
+                payload: payload,
+                clientID: clientID,
+                initialToken: accessToken
+            )
+        case .webIntent:
+            return try sendViaWebIntent(payload: payload)
+        }
+    }
+
+    // MARK: - Configuration
+
+    private func resolveConfiguration() throws -> ResolvedMode {
+        guard config.kind == .x, case let .x(settings) = config.settings else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与 X 适配器不匹配。")
+        }
+
+        switch settings.mode {
+        case .webIntent:
+            return .webIntent
+        case .oauth2PKCE:
+            let clientID = settings.clientID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clientID.isEmpty else {
+                throw AdapterError.invalidConfiguration(reason: "X OAuth 2.0 Client ID 不能为空。")
+            }
+
+            let redirectURI = settings.oauthRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard XOAuthPKCE.isValidRedirectURI(redirectURI) else {
+                throw AdapterError.invalidConfiguration(reason: "X OAuth 回调 URI 格式无效。")
+            }
+
+            let storedToken = try keychain.get(forKey: accessTokenKeychainKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !storedToken.isEmpty else {
+                throw AdapterError.missingCredential(key: accessTokenKeychainKey)
+            }
+
+            return .oauth2PKCE(clientID: clientID, redirectURI: redirectURI, accessToken: storedToken)
+        }
+    }
+
+    // MARK: - Mode A: BYOK (OAuth 2.0 PKCE + X API v2)
+
+    private func sendViaBYOK(
+        payload: CapturePayload,
+        clientID: String,
+        initialToken: String
+    ) async throws -> PublishReceipt {
+        if payload.images.count > Self.maxImagesPerTweet {
+            throw AdapterError.mediaUploadFailed(
+                reason: "X 单条推文最多支持 \(Self.maxImagesPerTweet) 张图片（当前 \(payload.images.count) 张）。"
+            )
+        }
+
+        var currentToken = initialToken
+        var mediaIDs: [String] = []
+        if !payload.images.isEmpty {
+            mediaIDs.reserveCapacity(payload.images.count)
+            for image in payload.images {
+                let (mediaID, updatedToken) = try await uploadMedia(
+                    image,
+                    clientID: clientID,
+                    accessToken: currentToken
+                )
+                currentToken = updatedToken
+                mediaIDs.append(mediaID)
+            }
+        }
+
+        let tweetRequest = try buildTweetCreateRequest(text: payload.text, mediaIDs: mediaIDs)
+        let (response, secrets) = try await performAuthorizedRequest(
+            tweetRequest,
+            initialToken: currentToken,
+            clientID: clientID
+        )
+        try validateAPIResponse(response, secretsToRedact: secrets)
+
+        guard let decoded = try? JSONDecoder().decode(TweetCreateResponse.self, from: response.body),
+              let tweetID = decoded.data?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tweetID.isEmpty
+        else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: secrets)
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "X 发帖响应缺少 data.id 字段。" : snippet
+            )
+        }
+
+        let encodedID = tweetID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tweetID
+        let remoteURL = URL(string: "https://x.com/i/web/status/\(encodedID)")
+        return PublishReceipt(
+            destinationID: id,
+            status: .published(remoteURL: remoteURL),
+            finishedAt: dateProvider.now
+        )
+    }
+
+    private func uploadMedia(
+        _ image: AttachmentImage,
+        clientID: String,
+        accessToken: String
+    ) async throws -> (mediaID: String, latestToken: String) {
+        let fileData: Data
+        do {
+            fileData = try Data(contentsOf: image.localURL)
+        } catch {
+            throw AdapterError.mediaUploadFailed(
+                reason: "无法读取图片文件 '\(image.localURL.lastPathComponent)'：\(error.localizedDescription)"
+            )
+        }
+
+        let boundary = "QuickRouteXBoundary-\(UUID().uuidString)"
+        let fileName = image.localURL.lastPathComponent.isEmpty ? "image.png" : image.localURL.lastPathComponent
+        let mimeType = image.mimeType.isEmpty ? "application/octet-stream" : image.mimeType
+        let bodyData = Self.buildMultipartMediaBody(
+            boundary: boundary,
+            fileName: fileName,
+            mimeType: mimeType,
+            fileData: fileData
+        )
+
+        var request = URLRequest(url: Self.mediaUploadURL)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.httpBody = bodyData
+
+        let response: HTTPResponseData
+        let secrets: [String]
+        let latestToken: String
+        do {
+            (response, secrets, latestToken) = try await performAuthorizedRequestWithToken(
+                request,
+                initialToken: accessToken,
+                clientID: clientID
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as AdapterError {
+            if case .unauthorized = error {
+                throw error
+            }
+            if case .mediaUploadFailed = error {
+                throw error
+            }
+            throw AdapterError.mediaUploadFailed(
+                reason: XHTTPHelpers.sanitize(
+                    error.errorDescription ?? error.localizedDescription,
+                    secretsToRedact: [accessToken]
+                )
+            )
+        } catch {
+            throw AdapterError.mediaUploadFailed(
+                reason: XHTTPHelpers.sanitize(error.localizedDescription, secretsToRedact: [accessToken])
+            )
+        }
+
+        guard (200...299).contains(response.statusCode) else {
+            let detail = XHTTPHelpers.extractErrorDetail(from: response.body, secretsToRedact: secrets)
+            let reason = detail.isEmpty
+                ? "X 媒体上传失败（HTTP \(response.statusCode)）。"
+                : detail
+            throw AdapterError.mediaUploadFailed(reason: reason)
+        }
+
+        let mediaID = try Self.extractMediaID(from: response.body, secretsToRedact: secrets)
+        return (mediaID, latestToken)
+    }
+
+    private func buildTweetCreateRequest(text: String, mediaIDs: [String]) throws -> URLRequest {
+        var request = URLRequest(url: Self.tweetsURL)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let textPayload = text.isEmpty && !mediaIDs.isEmpty ? nil : text
+        let mediaPayload = mediaIDs.isEmpty ? nil : TweetCreateBody.Media(mediaIDs: mediaIDs)
+        let body = TweetCreateBody(text: textPayload, media: mediaPayload)
+
+        do {
+            request.httpBody = try JSONEncoder().encode(body)
+        } catch {
+            throw AdapterError.encodingError(reason: "X 发帖请求 JSON 编码失败：\(error.localizedDescription)")
+        }
+        return request
+    }
+
+    private func performAuthorizedRequest(
+        _ baseRequest: URLRequest,
+        initialToken: String,
+        clientID: String
+    ) async throws -> (response: HTTPResponseData, secrets: [String]) {
+        let (response, secrets, _) = try await performAuthorizedRequestWithToken(
+            baseRequest,
+            initialToken: initialToken,
+            clientID: clientID
+        )
+        return (response, secrets)
+    }
+
+    private func performAuthorizedRequestWithToken(
+        _ baseRequest: URLRequest,
+        initialToken: String,
+        clientID: String
+    ) async throws -> (response: HTTPResponseData, secrets: [String], effectiveToken: String) {
+        var secrets = [initialToken]
+        var request = baseRequest
+        request.setValue("Bearer \(initialToken)", forHTTPHeaderField: "Authorization")
+
+        let firstResponse = try await XHTTPHelpers.send(
+            request,
+            via: httpTransport,
+            secretsToRedact: secrets
+        )
+
+        guard firstResponse.statusCode == 401 else {
+            return (firstResponse, secrets, initialToken)
+        }
+
+        let newToken = try await tokenRefreshCoordinator.refreshAccessToken(
+            failedToken: initialToken,
+            clientID: clientID,
+            keychain: keychain,
+            httpTransport: httpTransport,
+            accessTokenKeychainKey: accessTokenKeychainKey,
+            refreshTokenKeychainKey: refreshTokenKeychainKey
+        )
+        secrets.append(newToken)
+
+        var retryRequest = baseRequest
+        retryRequest.setValue("Bearer \(newToken)", forHTTPHeaderField: "Authorization")
+        let retryResponse = try await XHTTPHelpers.send(
+            retryRequest,
+            via: httpTransport,
+            secretsToRedact: secrets
+        )
+
+        if retryResponse.statusCode == 401 {
+            let detail = XHTTPHelpers.extractErrorDetail(from: retryResponse.body, secretsToRedact: secrets)
+            throw AdapterError.unauthorized(
+                message: detail.isEmpty ? "刷新 Token 后鉴权仍然失败，请重新授权。" : detail
+            )
+        }
+
+        return (retryResponse, secrets, newToken)
+    }
+
+    private func validateAPIResponse(_ response: HTTPResponseData, secretsToRedact: [String]) throws {
+        guard !(200...299).contains(response.statusCode) else {
+            return
+        }
+
+        let detail = XHTTPHelpers.extractErrorDetail(from: response.body, secretsToRedact: secretsToRedact)
+
+        if response.statusCode == 401 {
+            throw AdapterError.unauthorized(
+                message: detail.isEmpty ? "X 身份鉴权失败或 Token 已失效。" : detail
+            )
+        }
+
+        if response.statusCode == 429 {
+            let retryAfter = Self.parseRetryAfterSeconds(from: response.headers)
+            let message = detail.isEmpty ? "触发 X API 速率限制。" : detail
+            throw AdapterError.rateLimited(retryAfterSeconds: retryAfter, message: message)
+        }
+
+        throw AdapterError.serverError(statusCode: response.statusCode, bodySnippet: detail)
+    }
+
+    // MARK: - Mode B: Web Intent Fallback
+
+    private func sendViaWebIntent(payload: CapturePayload) throws -> PublishReceipt {
+        let intentURL = try Self.buildWebIntentURL(text: payload.text)
+
+        if let firstImage = payload.images.first {
+            do {
+                try clipboard.writeImage(at: firstImage.localURL)
+            } catch let error as AdapterError {
+                throw error
+            } catch {
+                throw AdapterError.handoffFailed(
+                    reason: "无法将图片写入剪贴板：\(error.localizedDescription)"
+                )
+            }
+        }
+
+        guard workspace.open(intentURL) else {
+            throw AdapterError.handoffFailed(reason: "无法打开默认浏览器以访问 X 网页发帖页面。")
+        }
+
+        let message: String
+        if payload.images.isEmpty {
+            message = "已打开 X 网页发帖框并预填正文。"
+        } else if payload.images.count == 1 {
+            message = "已将图片复制到剪贴板并打开 X 发帖页面，请在网页中粘贴（Cmd+V）图片。"
+        } else {
+            message = "已将首图复制到剪贴板并打开 X 发帖页面，请在网页中粘贴（共 \(payload.images.count) 张，网页 Intent 仅自动复制首图）。"
+        }
+
+        return PublishReceipt(
+            destinationID: id,
+            status: .handedOff(message: message),
+            finishedAt: dateProvider.now
+        )
+    }
+
+    static func buildWebIntentURL(text: String) throws -> URL {
+        guard var components = URLComponents(string: webIntentBaseURL) else {
+            throw AdapterError.encodingError(reason: "无法初始化 X Web Intent URL。")
+        }
+        if !text.isEmpty {
+            components.queryItems = [URLQueryItem(name: "text", value: text)]
+            if let encodedQuery = components.percentEncodedQuery {
+                components.percentEncodedQuery = encodedQuery.replacingOccurrences(of: "+", with: "%2B")
+            }
+        }
+        guard let url = components.url else {
+            throw AdapterError.encodingError(reason: "无法构造编码后的 X Web Intent URL。")
+        }
+        return url
+    }
+
+    // MARK: - Multipart & Response Helpers
+
+    private static func buildMultipartMediaBody(
+        boundary: String,
+        fileName: String,
+        mimeType: String,
+        fileData: Data
+    ) -> Data {
+        let safeFileName = fileName
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "\"", with: "_")
+            .replacingOccurrences(of: "\r", with: "")
+            .replacingOccurrences(of: "\n", with: "")
+
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(
+            Data("Content-Disposition: form-data; name=\"media\"; filename=\"\(safeFileName)\"\r\n".utf8)
+        )
+        body.append(Data("Content-Type: \(mimeType)\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        return body
+    }
+
+    private static func extractMediaID(from data: Data, secretsToRedact: [String]) throws -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(data, secretsToRedact: secretsToRedact)
+            throw AdapterError.mediaUploadFailed(
+                reason: snippet.isEmpty ? "X 媒体上传返回了无法解析的响应。" : snippet
+            )
+        }
+
+        if let dataDict = json["data"] as? [String: Any] {
+            if let id = stringIdentifier(from: dataDict["id"]) {
+                return id
+            }
+            if let id = stringIdentifier(from: dataDict["media_id"]) {
+                return id
+            }
+        }
+
+        if let id = stringIdentifier(from: json["media_id_string"]) {
+            return id
+        }
+        if let id = stringIdentifier(from: json["media_id"]) {
+            return id
+        }
+
+        let snippet = XHTTPHelpers.sanitizeRawBody(data, secretsToRedact: secretsToRedact)
+        throw AdapterError.mediaUploadFailed(
+            reason: snippet.isEmpty ? "X 媒体上传响应缺少 media_id。" : snippet
+        )
+    }
+
+    private static func stringIdentifier(from value: Any?) -> String? {
+        if let stringValue = value as? String {
+            let trimmed = stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let intValue = value as? Int64 {
+            return String(intValue)
+        }
+        if let uintValue = value as? UInt64 {
+            return String(uintValue)
+        }
+        if let intValue = value as? Int {
+            return String(intValue)
+        }
+        return nil
+    }
+
+    private static func parseRetryAfterSeconds(from headers: [String: String]) -> Int? {
+        guard let rawValue = headers.first(where: {
+            $0.key.caseInsensitiveCompare("Retry-After") == .orderedSame
+        })?.value else {
+            return nil
+        }
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Int(trimmed)
+    }
+}
+
+// MARK: - Shared HTTP & Sanitization Helpers
+
+private enum XHTTPHelpers {
+    private static let maxSnippetLength = 500
+    private static let redactedPlaceholder = "[REDACTED]"
+
+    static func send(
+        _ request: URLRequest,
+        via transport: any HTTPTransport,
+        secretsToRedact: [String]
+    ) async throws -> HTTPResponseData {
+        do {
+            return try await transport.send(request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as AdapterError {
+            throw sanitizeAdapterError(error, secretsToRedact: secretsToRedact)
+        } catch let urlError as URLError {
+            if urlError.code == .timedOut {
+                throw AdapterError.networkTimeout
+            }
+            if urlError.code == .cancelled {
+                throw CancellationError()
+            }
+            throw AdapterError.serverError(
+                statusCode: -1,
+                bodySnippet: sanitize(
+                    "网络请求失败（URLError \(urlError.code.rawValue)）：\(urlError.localizedDescription)",
+                    secretsToRedact: secretsToRedact
+                )
+            )
+        } catch {
+            throw AdapterError.serverError(
+                statusCode: -1,
+                bodySnippet: sanitize(error.localizedDescription, secretsToRedact: secretsToRedact)
+            )
+        }
+    }
+
+    static func extractErrorDetail(from data: Data, secretsToRedact: [String]) -> String {
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var parts: [String] = []
+            for key in ["title", "detail", "error", "error_description", "message"] {
+                if let value = json[key] as? String {
+                    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty, !parts.contains(trimmed) {
+                        parts.append(trimmed)
+                    }
+                }
+            }
+            if parts.isEmpty, let errors = json["errors"] as? [[String: Any]], let first = errors.first {
+                for key in ["message", "detail", "title"] {
+                    if let value = first[key] as? String {
+                        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty {
+                            parts.append(trimmed)
+                        }
+                    }
+                }
+            }
+            if !parts.isEmpty {
+                return sanitize(parts.joined(separator: ": "), secretsToRedact: secretsToRedact)
+            }
+        }
+        return sanitizeRawBody(data, secretsToRedact: secretsToRedact)
+    }
+
+    static func sanitizeRawBody(_ data: Data, secretsToRedact: [String]) -> String {
+        guard !data.isEmpty else { return "" }
+        let raw = String(decoding: data.prefix(8192), as: UTF8.self)
+        return sanitize(raw, secretsToRedact: secretsToRedact)
+    }
+
+    static func sanitize(_ text: String, secretsToRedact: [String]) -> String {
+        var sanitized = text
+        var targets: [String] = []
+
+        for secret in secretsToRedact {
+            let trimmed = secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            targets.append(trimmed)
+            targets.append("Bearer \(trimmed)")
+        }
+
+        for target in targets.sorted(by: { $0.count > $1.count }) {
+            sanitized = sanitized.replacingOccurrences(of: target, with: redactedPlaceholder)
+        }
+
+        if let bearerRegex = try? NSRegularExpression(pattern: #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+"#) {
+            let range = NSRange(sanitized.startIndex..<sanitized.endIndex, in: sanitized)
+            sanitized = bearerRegex.stringByReplacingMatches(
+                in: sanitized,
+                range: range,
+                withTemplate: "Bearer \(redactedPlaceholder)"
+            )
+        }
+
+        let trimmed = sanitized.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > maxSnippetLength else {
+            return trimmed
+        }
+        return String(trimmed.prefix(maxSnippetLength - 3)) + "..."
+    }
+
+    private static func sanitizeAdapterError(_ error: AdapterError, secretsToRedact: [String]) -> AdapterError {
+        switch error {
+        case let .serverError(statusCode, bodySnippet):
+            return .serverError(
+                statusCode: statusCode,
+                bodySnippet: sanitize(bodySnippet, secretsToRedact: secretsToRedact)
+            )
+        case let .unauthorized(message):
+            return .unauthorized(message: sanitize(message, secretsToRedact: secretsToRedact))
+        case let .rateLimited(retryAfterSeconds, message):
+            return .rateLimited(
+                retryAfterSeconds: retryAfterSeconds,
+                message: sanitize(message, secretsToRedact: secretsToRedact)
+            )
+        case let .mediaUploadFailed(reason):
+            return .mediaUploadFailed(reason: sanitize(reason, secretsToRedact: secretsToRedact))
+        default:
+            return error
+        }
+    }
+}
