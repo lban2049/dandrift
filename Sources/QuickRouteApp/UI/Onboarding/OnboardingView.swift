@@ -49,12 +49,10 @@ struct OnboardingView: View {
 
     private var headerSection: some View {
         HStack(spacing: 12) {
-            Image(systemName: "paperplane.circle.fill")
-                .font(.system(size: 26))
-                .foregroundStyle(Color.accentColor)
+            DandriftLogoBadgeView(size: 38)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("欢迎使用 QuickRoute")
+                Text("欢迎使用 Dandrift · 蒲絮")
                     .font(.system(size: 16, weight: .semibold))
                 Text("macOS 原生快捷捕捉与多出口分发工具")
                     .font(.system(size: 12))

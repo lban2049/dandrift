@@ -8,10 +8,10 @@ OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/build}"
 case "${APP_ENV}" in
   dev|development)
     APP_ENV="dev"
-    APP_BUNDLE_BASENAME="QuickRoute-Dev"
-    BUNDLE_DISPLAY_NAME="QuickRoute Dev"
-    BUNDLE_NAME="QuickRoute Dev"
-    BUNDLE_EXECUTABLE="QuickRoute-Dev"
+    APP_BUNDLE_BASENAME="Dandrift-Dev"
+    BUNDLE_DISPLAY_NAME="Dandrift Dev"
+    BUNDLE_NAME="Dandrift Dev"
+    BUNDLE_EXECUTABLE="Dandrift-Dev"
     BUNDLE_IDENTIFIER="com.quickroute.app.dev"
     URL_NAME="com.quickroute.app.dev.oauth"
     URL_SCHEMES_XML=$'                <string>quickroute-dev</string>\n                <string>quickroute</string>'
@@ -19,10 +19,10 @@ case "${APP_ENV}" in
     ;;
   release|prod|production)
     APP_ENV="release"
-    APP_BUNDLE_BASENAME="QuickRoute"
-    BUNDLE_DISPLAY_NAME="QuickRoute"
-    BUNDLE_NAME="QuickRoute"
-    BUNDLE_EXECUTABLE="QuickRoute"
+    APP_BUNDLE_BASENAME="Dandrift"
+    BUNDLE_DISPLAY_NAME="Dandrift"
+    BUNDLE_NAME="Dandrift"
+    BUNDLE_EXECUTABLE="Dandrift"
     BUNDLE_IDENTIFIER="com.quickroute.app"
     URL_NAME="com.quickroute.app.oauth"
     URL_SCHEMES_XML=$'                <string>quickroute</string>'
@@ -40,7 +40,7 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
-echo "[QuickRoute] Building ${APP_BUNDLE_BASENAME} (env=${APP_ENV}, config=${BUILD_CONFIG}, id=${BUNDLE_IDENTIFIER})..."
+echo "[Dandrift] Building ${APP_BUNDLE_BASENAME} (env=${APP_ENV}, config=${BUILD_CONFIG}, id=${BUNDLE_IDENTIFIER})..."
 cd "${ROOT_DIR}"
 swift build -c "${BUILD_CONFIG}" --product QuickRouteApp
 
@@ -52,11 +52,22 @@ if [[ ! -x "${EXECUTABLE_SRC}" ]]; then
   exit 1
 fi
 
+ICON_SCRIPT="${ROOT_DIR}/scripts/generate-icon.swift"
+BRANDING_DIR="${ROOT_DIR}/branding"
+ICON_ICNS="${BRANDING_DIR}/AppIcon.icns"
+ICON_PNG="${BRANDING_DIR}/dandrift-icon-1024.png"
+
+if [[ ! -f "${ICON_ICNS}" || ! -f "${ICON_PNG}" || "${ICON_SCRIPT}" -nt "${ICON_ICNS}" ]]; then
+  echo "[Dandrift] Generating app icon assets..."
+  swift "${ICON_SCRIPT}"
+fi
+
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 
 cp "${EXECUTABLE_SRC}" "${MACOS_DIR}/${BUNDLE_EXECUTABLE}"
 chmod +x "${MACOS_DIR}/${BUNDLE_EXECUTABLE}"
+cp "${ICON_ICNS}" "${RESOURCES_DIR}/AppIcon.icns"
 
 for bundle in "${BIN_DIR}"/*.bundle; do
   if [[ -d "${bundle}" ]]; then
@@ -75,6 +86,8 @@ cat > "${CONTENTS_DIR}/Info.plist" <<PLIST
     <string>${BUNDLE_DISPLAY_NAME}</string>
     <key>CFBundleExecutable</key>
     <string>${BUNDLE_EXECUTABLE}</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_IDENTIFIER}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -112,7 +125,7 @@ ${URL_SCHEMES_XML}
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>QuickRoute 仅在您主动触发截图捕捉时使用屏幕录制权限进行框选截图，截图数据仅暂存本地并投递到您选择的出口。</string>
+    <string>Dandrift 仅在您主动触发截图捕捉时使用屏幕录制权限进行框选截图，截图数据仅暂存本地并投递到您选择的出口。</string>
 </dict>
 </plist>
 PLIST
@@ -124,10 +137,10 @@ if security find-identity -v -p codesigning 2>/dev/null | grep -q "Stage0 Local 
   SIGN_IDENTITY="Stage0 Local Code Signing"
 fi
 
-echo "[QuickRoute] Signing ${APP_BUNDLE} with identity '${SIGN_IDENTITY}'..."
+echo "[Dandrift] Signing ${APP_BUNDLE} with identity '${SIGN_IDENTITY}'..."
 codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 codesign -v "${APP_BUNDLE}"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${APP_BUNDLE}" 2>/dev/null || true
 
-echo "[QuickRoute] Packaged successfully: ${APP_BUNDLE}"
+echo "[Dandrift] Packaged successfully: ${APP_BUNDLE}"
 echo "  Run live: open \"${APP_BUNDLE}\""

@@ -1025,7 +1025,7 @@ final class AppController {
 
         let hosting = NSHostingController(rootView: SettingsView(controller: self))
         let window = NSWindow(contentViewController: hosting)
-        window.title = environment.isDevelopment ? "QuickRoute Dev 设置与权限" : "QuickRoute 设置与权限"
+        window.title = "\(environment.displayName) 设置与权限"
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.isReleasedWhenClosed = false
         window.level = .floating

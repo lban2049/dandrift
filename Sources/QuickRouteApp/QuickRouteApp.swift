@@ -71,7 +71,7 @@ struct QuickRouteApp: App {
         } label: {
             if controller.environment.isDevelopment || controller.displayPendingRetryCount > 0 {
                 HStack(spacing: 3) {
-                    Image(systemName: "paperplane.fill")
+                    Image(nsImage: DandriftBrandIcon.menuBarImage())
                     if controller.environment.isDevelopment {
                         Text("DEV")
                             .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -83,7 +83,8 @@ struct QuickRouteApp: App {
                 }
                 .accessibilityLabel(controller.environment.displayName)
             } else {
-                Label("QuickRoute", systemImage: "paperplane.fill")
+                Image(nsImage: DandriftBrandIcon.menuBarImage())
+                    .accessibilityLabel(controller.environment.displayName)
             }
         }
     }

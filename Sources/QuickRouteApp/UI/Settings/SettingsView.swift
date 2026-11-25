@@ -478,10 +478,12 @@ struct SettingsView: View {
 
     private var aboutSection: some View {
         GroupBox {
-            HStack {
+            HStack(spacing: 12) {
+                DandriftLogoBadgeView(size: 40)
+
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(controller.environment.displayName)
+                        Text(controller.environment.isDevelopment ? "Dandrift Dev · 蒲絮" : "Dandrift · 蒲絮")
                             .font(.system(size: 13, weight: .semibold))
                         if controller.environment.isDevelopment {
                             devEnvironmentBadge
@@ -490,11 +492,11 @@ struct SettingsView: View {
                     Text("版本 v\(QuickRouteCoreInfo.version) · \(controller.runtimeBundleIdentifier) · MIT 开源协议")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                    Text("macOS 原生快捷捕捉与多出口分发工具")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text("macOS 原生快捷捕捉与多出口分发工具")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
 
                 Button("打开首次引导...") {
                     controller.openOnboardingWindow()

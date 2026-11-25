@@ -13,7 +13,7 @@ struct RuntimeEnvironmentTests {
 
         #expect(env == .development)
         #expect(env.isDevelopment == true)
-        #expect(env.displayName == "QuickRoute Dev")
+        #expect(env.displayName == "Dandrift Dev")
         #expect(env.bundleIdentifier == "com.quickroute.app.dev")
         #expect(env.applicationSupportDirectoryName == "QuickRoute-Dev")
         #expect(env.cachesDirectoryName == "QuickRoute-Dev")
@@ -29,7 +29,7 @@ struct RuntimeEnvironmentTests {
 
         #expect(env == .release)
         #expect(env.isDevelopment == false)
-        #expect(env.displayName == "QuickRoute")
+        #expect(env.displayName == "Dandrift")
         #expect(env.bundleIdentifier == "com.quickroute.app")
         #expect(env.applicationSupportDirectoryName == "QuickRoute")
         #expect(env.cachesDirectoryName == "QuickRoute")

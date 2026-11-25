@@ -27,4 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 全 5 个内置出口接入 `AdapterRegistry`；新增 `XOAuthSessionController`（原生 `ASWebAuthenticationSession` OAuth 授权）、补全 `P5` 设置页 X 与即刻配置表单、浮窗外链语义提示，以及 `P6` 首次启动 3 步引导页（`OnboardingView`）。
 - 完善开发环境与发布环境彻底隔离：
   - 新增 `QuickRouteEnvironment`（`.development` / `.release`）自动隔离应用配置目录（`QuickRoute-Dev` vs `QuickRoute`）、缓存目录与 Keychain Service，开发版在菜单栏、浮窗与设置页展示 `DEV` 徽标。
-  - `scripts/build-app.sh` 默认产出开发环境 `./build/QuickRoute-Dev.app`；`scripts/install-app.sh` 默认先运行 `./scripts/run-tests.sh` 门禁，再以 `APP_ENV=release` 发布稳定版至 `/Applications/QuickRoute.app`。
+  - `scripts/build-app.sh` 默认产出开发环境 `./build/Dandrift-Dev.app`；`scripts/install-app.sh` 默认先运行 `./scripts/run-tests.sh` 门禁，再以 `APP_ENV=release` 发布稳定版至 `/Applications/Dandrift.app`。
+- 落地 **Dandrift · 蒲絮** 品牌视觉资产与发布打包升级（保留内部 `QuickRoute` 模块名、`com.quickroute.app*` Bundle ID 与本地存储路径不变）：
+  - 新增 `scripts/generate-icon.swift` 生成 **M1 · 曜石碳黑（Obsidian Dark）** 蒲公英图标（`branding/dandrift-icon-1024.png` 与 `branding/AppIcon.icns`）。
+  - 新增 `DandriftBrandIcon`（18×18pt 菜单栏矢量模板图标与 SwiftUI `DandriftLogoBadgeView`），更新菜单栏、捕捉浮窗、设置关于页与首次引导页品牌展示。
+  - 更新 `QuickRouteEnvironment.displayName`（`Dandrift Dev` / `Dandrift`）及对应单元测试，并在 `scripts/build-app.sh` 中自动集成 `AppIcon.icns` 与 `CFBundleIconFile`。

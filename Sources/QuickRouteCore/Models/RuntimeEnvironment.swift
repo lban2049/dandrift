@@ -57,9 +57,9 @@ public enum QuickRouteEnvironment: String, Codable, Equatable, Sendable {
     public var displayName: String {
         switch self {
         case .development:
-            return "QuickRoute Dev"
+            return "Dandrift Dev"
         case .release:
-            return "QuickRoute"
+            return "Dandrift"
         }
     }
 

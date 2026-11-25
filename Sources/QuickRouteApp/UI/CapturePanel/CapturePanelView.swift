@@ -111,11 +111,9 @@ struct CapturePanelView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            Image(systemName: "bolt.horizontal.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+            DandriftLogoBadgeView(size: 20)
 
-            Text("QuickRoute Capture")
+            Text("Dandrift")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
 
