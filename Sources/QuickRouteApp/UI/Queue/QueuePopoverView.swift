@@ -10,24 +10,24 @@ struct QueuePopoverView: View {
             headerBar
 
             Divider()
+                .opacity(0.45)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     pendingRetriesSection
-
-                    Divider()
 
                     recentReceiptsSection
                 }
                 .padding(14)
             }
-            .frame(maxHeight: 380)
+            .frame(maxHeight: 390)
 
             Divider()
+                .opacity(0.45)
 
             footerNotice
         }
-        .frame(width: 390)
+        .frame(width: 400)
         .task {
             await controller.refreshRetryQueue()
         }
@@ -39,19 +39,13 @@ struct QueuePopoverView: View {
         HStack(spacing: 8) {
             Image(systemName: "tray.full")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(.primary)
 
             Text("待重试与最近回执")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
 
             if controller.displayPendingRetryCount > 0 {
-                Text("\(controller.displayPendingRetryCount)")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(Color.orange.opacity(0.18))
-                    .foregroundStyle(.orange)
-                    .clipShape(Capsule())
+                StatusPill(text: "\(controller.displayPendingRetryCount) 待重试", color: .orange)
             }
 
             Spacer()
@@ -62,14 +56,15 @@ struct QueuePopoverView: View {
                 }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
             .help("刷新队列")
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 11)
     }
 
     private var footerNotice: some View {
@@ -77,13 +72,13 @@ struct QueuePopoverView: View {
             Image(systemName: "memorychip")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
-            Text("仅本次运行内存保留，重启后清空")
+            Text("回执仅本次运行内存保留，重启后清空；待重试队列离线持久化")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Pending Retry Queue
@@ -92,29 +87,29 @@ struct QueuePopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("待重试队列")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.3)
+
                 Spacer()
+
                 if !controller.pendingRetryItems.isEmpty {
                     Text("\(controller.pendingRetryItems.count) 项")
-                        .font(.system(size: 11))
+                        .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
             }
 
             if controller.pendingRetryItems.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.green)
-                    Text("暂无待重试项")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                DandriftCard(cornerRadius: 10, padding: 11) {
+                    HStack(spacing: 8) {
+                        StatusPill(text: "队列清空", color: .green)
+                        Text("暂无待重试项")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.primary.opacity(0.04))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             } else {
                 VStack(spacing: 8) {
                     ForEach(controller.pendingRetryItems) { item in
@@ -130,31 +125,31 @@ struct QueuePopoverView: View {
         let trimmedText = item.payload.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let previewText = trimmedText.isEmpty ? "（纯图片捕捉）" : trimmedText
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
                 Text(previewText)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if !item.payload.images.isEmpty {
                     Label("\(item.payload.images.count)", systemImage: "photo")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.07))
-                        .clipShape(Capsule())
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
                 }
             }
 
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(item.failedDestinations.enumerated()), id: \.offset) { _, failed in
-                    HStack(alignment: .top, spacing: 4) {
+                    HStack(alignment: .top, spacing: 5) {
                         Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 10))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.red)
-                            .padding(.top, 2)
+                            .padding(.top, 1.5)
                         Text("\(failed.destinationName)：\(failed.errorMessage)")
                             .font(.system(size: 11))
                             .foregroundStyle(.red)
@@ -165,12 +160,12 @@ struct QueuePopoverView: View {
 
             HStack(spacing: 8) {
                 Text(Self.timeFormatter.string(from: item.createdAt))
-                    .font(.system(size: 10, design: .monospaced))
+                    .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.secondary)
 
                 if item.retryCount > 0 {
                     Text("已重试 \(item.retryCount) 次")
-                        .font(.system(size: 10))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
 
@@ -203,11 +198,13 @@ struct QueuePopoverView: View {
                 .disabled(isRetrying)
             }
         }
-        .padding(10)
-        .background(Color.orange.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(11)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(0.08))
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
         )
     }
@@ -218,9 +215,13 @@ struct QueuePopoverView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("最近回执")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
+                    .textCase(.uppercase)
+                    .tracking(0.3)
+
                 Spacer()
+
                 if !controller.recentReceipts.isEmpty {
                     Text("最多 10 条")
                         .font(.system(size: 11))
@@ -229,17 +230,20 @@ struct QueuePopoverView: View {
             }
 
             if controller.recentReceipts.isEmpty {
-                Text("本次运行暂无发送回执记录")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.primary.opacity(0.04))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                DandriftCard(cornerRadius: 10, padding: 11) {
+                    Text("本次运行暂无发送回执记录")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
             } else {
-                VStack(spacing: 6) {
-                    ForEach(controller.recentReceipts) { record in
-                        recentReceiptRow(record)
+                DandriftCard(cornerRadius: 10, padding: 0) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(controller.recentReceipts.enumerated()), id: \.element.id) { index, record in
+                            if index > 0 {
+                                SettingsCardDivider()
+                            }
+                            recentReceiptRow(record)
+                        }
                     }
                 }
             }
@@ -247,17 +251,21 @@ struct QueuePopoverView: View {
     }
 
     private func recentReceiptRow(_ record: RecentReceiptRecord) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            statusIcon(for: record.status)
+        HStack(alignment: .center, spacing: 10) {
+            Circle()
+                .fill(statusColor(for: record.status))
+                .frame(width: 7, height: 7)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 HStack(spacing: 6) {
                     Text(record.destinationName)
-                        .font(.system(size: 12, weight: .medium))
-                    Text(statusText(for: record.status))
-                        .font(.system(size: 11))
-                        .foregroundStyle(statusColor(for: record.status))
-                        .lineLimit(1)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+
+                    StatusPill(
+                        text: statusText(for: record.status),
+                        color: statusColor(for: record.status)
+                    )
                 }
 
                 if case let .published(remoteURL) = record.status, let remoteURL {
@@ -282,33 +290,14 @@ struct QueuePopoverView: View {
             Spacer()
 
             Text(Self.timeFormatter.string(from: record.finishedAt))
-                .font(.system(size: 10, design: .monospaced))
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.primary.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Helpers
-
-    private func statusIcon(for status: PublishStatus) -> some View {
-        switch status {
-        case .published:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(.green)
-        case .handedOff:
-            Image(systemName: "arrow.up.right.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.accentColor)
-        case .warning:
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(.orange)
-        }
-    }
 
     private func statusText(for status: PublishStatus) -> String {
         switch status {

@@ -32,3 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - 新增 `scripts/generate-icon.swift` 生成 **M1 · 曜石碳黑（Obsidian Dark）** 蒲公英图标（`branding/dandrift-icon-1024.png` 与 `branding/AppIcon.icns`）。
   - 新增 `DandriftBrandIcon`（18×18pt 菜单栏矢量模板图标与 SwiftUI `DandriftLogoBadgeView`），更新菜单栏、捕捉浮窗、设置关于页与首次引导页品牌展示。
   - 更新 `QuickRouteEnvironment.displayName`（`Dandrift Dev` / `Dandrift`）及对应单元测试，并在 `scripts/build-app.sh` 中自动集成 `AppIcon.icns` 与 `CFBundleIconFile`。
+- 系统性精修全量原生 UI（参考 Magpie / macOS Sequoia 设计语言）：
+  - 新增 `DandriftDesignSystem` 统一卡片、分组行、对齐输入框、等宽模板编辑器、键帽徽标与状态胶囊组件。
+  - `P1` 菜单栏升级为 `.menuBarExtraStyle(.window)` 现代 `310px` Popover 卡片（品牌头 + 权限状态、双大按钮捕捉卡片、已启用出口速览与队列/回执入口）。
+  - `P5` 设置窗口重构为 `780×560` 单层左侧导航栏 + 右侧分组卡片区，并同步统一 `P2` 浮窗、`P4` 队列抽屉与 `P6` 引导页视觉语言。

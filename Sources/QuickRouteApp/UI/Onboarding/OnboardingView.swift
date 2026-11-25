@@ -18,6 +18,7 @@ struct OnboardingView: View {
         VStack(spacing: 0) {
             headerSection
             Divider()
+                .opacity(0.45)
 
             Group {
                 switch currentStep {
@@ -33,9 +34,10 @@ struct OnboardingView: View {
             .padding(24)
 
             Divider()
+                .opacity(0.45)
             footerSection
         }
-        .frame(width: 560, height: 420)
+        .frame(width: 580, height: 450)
         .onAppear {
             controller.permissionManager.refresh()
             if let md = controller.destinations.first(where: { $0.kind == .markdown }),
@@ -52,8 +54,13 @@ struct OnboardingView: View {
             DandriftLogoBadgeView(size: 38)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("欢迎使用 Dandrift · 蒲絮")
-                    .font(.system(size: 16, weight: .semibold))
+                HStack(spacing: 6) {
+                    Text("欢迎使用 Dandrift · 蒲絮")
+                        .font(.system(size: 16, weight: .semibold))
+                    if controller.environment.isDevelopment {
+                        DevEnvironmentBadge(compact: true)
+                    }
+                }
                 Text("macOS 原生快捷捕捉与多出口分发工具")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
@@ -64,7 +71,7 @@ struct OnboardingView: View {
             HStack(spacing: 6) {
                 ForEach(0..<totalSteps, id: \.self) { index in
                     Capsule()
-                        .fill(index == currentStep ? Color.accentColor : Color.primary.opacity(0.15))
+                        .fill(index == currentStep ? Color.primary : Color.primary.opacity(0.14))
                         .frame(width: index == currentStep ? 22 : 8, height: 6)
                         .animation(.easeInOut(duration: 0.2), value: currentStep)
                 }
@@ -81,51 +88,64 @@ struct OnboardingView: View {
             Label("第 1 步 · 隐私与架构原则", systemImage: "lock.shield")
                 .font(.system(size: 15, weight: .semibold))
 
-            Text("只做入口与路由器，不建云数据库；无账号、无遥测、无云端存储。")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.primary)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.accentColor.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            DandriftCard(cornerRadius: 12, padding: 13, fillOpacity: 0.055, borderOpacity: 0.11) {
+                HStack(spacing: 10) {
+                    StatusPill(text: "零云存储", color: .green)
+                    Text("只做入口与路由器，不建云数据库；无账号、无遥测、无云端存储。")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
 
-            VStack(alignment: .leading, spacing: 12) {
-                principleRow(
-                    icon: "externaldrive.badge.checkmark",
-                    title: "数据全部留在本地",
-                    detail: "草稿防抖与待重试队列仅存于你的 Mac 本地目录，你的内容只去你指定的地方。"
-                )
-                principleRow(
-                    icon: "key.fill",
-                    title: "凭据由系统钥匙串加密隔离",
-                    detail: "API Key、flomo Webhook 与 OAuth Token 均存入 macOS Keychain，绝不明文落盘。"
-                )
-                principleRow(
-                    icon: "arrow.triangle.branch",
-                    title: "多出口并发与防误发保护",
-                    detail: "私域笔记记住勾选、公域社交每次自动重置；局部失败时只重试失败项，不重复发送。"
-                )
+            DandriftCard(cornerRadius: 12, padding: 0) {
+                VStack(spacing: 0) {
+                    principleRow(
+                        icon: "externaldrive.badge.checkmark",
+                        title: "数据全部留在本地",
+                        detail: "草稿防抖与待重试队列仅存于你的 Mac 本地目录，你的内容只去你指定的地方。"
+                    )
+
+                    SettingsCardDivider()
+
+                    principleRow(
+                        icon: "key.fill",
+                        title: "凭据由系统钥匙串加密隔离",
+                        detail: "API Key、flomo Webhook 与 OAuth Token 均存入 macOS Keychain，绝不明文落盘。"
+                    )
+
+                    SettingsCardDivider()
+
+                    principleRow(
+                        icon: "arrow.triangle.branch",
+                        title: "多出口并发与防误发保护",
+                        detail: "私域笔记记住勾选、公域社交每次自动重置；局部失败时只重试失败项，不重复发送。"
+                    )
+                }
             }
         }
     }
 
     private func principleRow(icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 14))
-                .foregroundStyle(Color.accentColor)
-                .frame(width: 20)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 22)
                 .padding(.top, 2)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 13, weight: .semibold))
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     // MARK: - Step 2: Permissions & Hotkeys
@@ -135,30 +155,22 @@ struct OnboardingView: View {
             Label("第 2 步 · 屏幕录制权限与全局快捷键", systemImage: "camera.viewfinder")
                 .font(.system(size: 15, weight: .semibold))
 
-            GroupBox("屏幕录制权限（仅截图捕捉需要）") {
-                VStack(alignment: .leading, spacing: 10) {
+            SettingsSection("屏幕录制权限（仅截图捕捉需要）") {
+                SettingsRow(
+                    title: "屏幕录制权限",
+                    subtitle: "未授权时纯文本捕捉与 Cmd+V 贴图仍完全可用；仅主动触发框选截图时需要授权。"
+                ) {
                     HStack(spacing: 8) {
-                        Circle()
-                            .fill(controller.permissionManager.hasScreenRecordingAccess ? Color.green : Color.orange)
-                            .frame(width: 9, height: 9)
-
-                        Text(controller.permissionManager.hasScreenRecordingAccess ? "已授权" : "未授权")
-                            .font(.system(size: 12, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(
-                                (controller.permissionManager.hasScreenRecordingAccess ? Color.green : Color.orange)
-                                    .opacity(0.16)
-                            )
-                            .foregroundStyle(controller.permissionManager.hasScreenRecordingAccess ? .green : .orange)
-                            .clipShape(Capsule())
-
-                        Spacer()
+                        StatusPill(
+                            text: controller.permissionManager.hasScreenRecordingAccess ? "已授权" : "未授权",
+                            color: controller.permissionManager.hasScreenRecordingAccess ? .green : .orange
+                        )
 
                         Button("重新检测") {
                             controller.refreshPermissionAndClearNoticeIfGranted()
                         }
                         .controlSize(.small)
+                        .buttonStyle(.bordered)
 
                         Button("打开系统设置") {
                             controller.permissionManager.openScreenRecordingSettings()
@@ -166,32 +178,31 @@ struct OnboardingView: View {
                         .controlSize(.small)
                         .buttonStyle(.borderedProminent)
                     }
-
-                    Text("说明：未授予屏幕录制权限时，纯文本捕捉与 Cmd+V 贴图仍完全可用、不受任何阻断；仅主动触发区域截图时需要授权。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(6)
             }
 
-            GroupBox("全局快捷键（随时可修改）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    KeyboardShortcuts.Recorder("文字捕捉快捷键", name: .textCapture)
-                    KeyboardShortcuts.Recorder("截图捕捉快捷键", name: .screenshotCapture)
-
-                    HStack {
-                        Text("默认建议：Option+Space（文字）与 Option+Shift+S（截图）。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("恢复默认") {
-                            KeyboardShortcuts.reset(.textCapture, .screenshotCapture)
-                        }
-                        .controlSize(.small)
-                    }
+            SettingsSection("全局快捷键（随时可修改）") {
+                Button("恢复默认") {
+                    KeyboardShortcuts.reset(.textCapture, .screenshotCapture)
                 }
-                .padding(6)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            } content: {
+                SettingsRow(
+                    title: "文字捕捉快捷键",
+                    subtitle: "默认 Option + Space"
+                ) {
+                    KeyboardShortcuts.Recorder(for: .textCapture)
+                }
+
+                SettingsCardDivider()
+
+                SettingsRow(
+                    title: "截图捕捉快捷键",
+                    subtitle: "默认 Option + Shift + S"
+                ) {
+                    KeyboardShortcuts.Recorder(for: .screenshotCapture)
+                }
             }
         }
     }
@@ -204,57 +215,58 @@ struct OnboardingView: View {
                 .font(.system(size: 15, weight: .semibold))
 
             Text("先选择一个本地 Markdown / Obsidian 根目录，30 秒即可开始捕捉并写入日记或笔记。")
-                .font(.system(size: 13))
+                .font(.system(size: 12.5))
                 .foregroundStyle(.secondary)
 
-            GroupBox("本地 Markdown / Obsidian 根目录") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: selectedMarkdownPath.isEmpty ? "folder.badge.questionmark" : "folder.fill")
-                            .foregroundStyle(selectedMarkdownPath.isEmpty ? .orange : Color.accentColor)
+            SettingsSection("本地 Markdown / Obsidian 根目录") {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: selectedMarkdownPath.isEmpty ? "folder.badge.questionmark" : "folder.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(selectedMarkdownPath.isEmpty ? .orange : Color.accentColor)
 
-                        Text(selectedMarkdownPath.isEmpty ? "尚未选择根目录（可先跳过，稍后在设置中配置）" : selectedMarkdownPath)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(selectedMarkdownPath.isEmpty ? .secondary : .primary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    Text(selectedMarkdownPath.isEmpty ? "尚未选择根目录（可先跳过，稍后在设置中配置）" : selectedMarkdownPath)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(selectedMarkdownPath.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
 
-                        Spacer()
+                    Spacer()
 
-                        Button("选择根目录...") {
-                            pickMarkdownDirectory()
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    Button("选择根目录...") {
+                        pickMarkdownDirectory()
                     }
-
-                    if let markdownNotice {
-                        HStack(spacing: 6) {
-                            Image(systemName: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                                .font(.system(size: 11))
-                            Text(markdownNotice)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.green)
-                        }
-                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
-                .padding(6)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+                if let markdownNotice {
+                    SettingsCardDivider()
+
+                    HStack(spacing: 8) {
+                        StatusPill(text: "已就绪", color: .green)
+                        Text(markdownNotice)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.green)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                }
             }
 
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.top, 2)
-                Text("后续可在菜单栏或捕捉面板按 Cmd+, 打开「设置与权限 → 出口配置」，继续追加 flomo Webhook、X（OAuth 2.0 BYOK 或网页 Intent）、即刻半自动或自定义 HTTP 接口。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+            DandriftCard(cornerRadius: 12, padding: 12) {
+                HStack(alignment: .top, spacing: 9) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
+                        .padding(.top, 1)
+                    Text("后续可在菜单栏或捕捉面板按 Cmd+, 打开设置，继续追加 flomo Webhook、X（OAuth 2.0 BYOK 或网页 Intent）、即刻半自动或自定义 HTTP 接口。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.04))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 

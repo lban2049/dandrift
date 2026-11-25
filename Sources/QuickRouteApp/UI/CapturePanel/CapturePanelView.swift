@@ -15,7 +15,7 @@ struct CapturePanelView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 13) {
             headerBar
 
             if let permissionMessage = controller.permissionGuidanceMessage {
@@ -118,17 +118,7 @@ struct CapturePanelView: View {
                 .foregroundStyle(.primary)
 
             if controller.environment.isDevelopment {
-                Text("DEV")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.orange.opacity(0.18))
-                    .foregroundStyle(.orange)
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.75)
-                    )
+                DevEnvironmentBadge(compact: true)
                     .help("开发环境 · 数据独立存于 \(controller.environment.applicationSupportDirectoryName)")
             }
 
@@ -136,13 +126,7 @@ struct CapturePanelView: View {
                 Button {
                     controller.isQueuePopoverPresented.toggle()
                 } label: {
-                    Text("待重试: \(controller.displayPendingRetryCount)")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.18))
-                        .foregroundStyle(.orange)
-                        .clipShape(Capsule())
+                    StatusPill(text: "待重试 \(controller.displayPendingRetryCount)", color: .orange)
                 }
                 .buttonStyle(.plain)
                 .help("查看待重试队列与最近回执")
@@ -258,10 +242,16 @@ struct CapturePanelView: View {
             onSubmit: { controller.submitPanel() }
         )
         .frame(height: editorHeight)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
-        .background(Color.primary.opacity(0.04))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.038))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.085), lineWidth: 1)
+        )
     }
 
     private var attachmentStripSection: some View {
@@ -425,7 +415,7 @@ struct CapturePanelView: View {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11))
                 } else {
-                    Image(systemName: iconName(for: destination.kind))
+                    Image(systemName: DestinationVisuals.iconName(for: destination.kind))
                         .font(.system(size: 11))
                 }
 
@@ -549,12 +539,14 @@ struct CapturePanelView: View {
 
     private var footerActionBar: some View {
         HStack(spacing: 8) {
-            Text("Esc 关闭 · ⌘1~9 选出口 · ⌘⇧C 备份 · ⌘⌫ 删图")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            HStack(spacing: 8) {
+                shortcutHint(key: "Esc", label: "关闭")
+                shortcutHint(key: "⌘1~9", label: "出口")
+                shortcutHint(key: "⌘⇧C", label: "备份")
+                shortcutHint(key: "⌘⌫", label: "删图")
+            }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             if case .partialFailure = state.phase {
                 Button("暂存队列并关闭") {
@@ -580,6 +572,16 @@ struct CapturePanelView: View {
             .buttonStyle(.borderedProminent)
             .disabled(!state.isSubmittable)
         }
+    }
+
+    private func shortcutHint(key: String, label: String) -> some View {
+        HStack(spacing: 4) {
+            KeycapBadge(text: key, fontSize: 10)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize()
     }
 
     // MARK: - Helper Computed Properties & Methods
@@ -636,32 +638,17 @@ struct CapturePanelView: View {
         return "X (Intent)：提交后打开 x.com 发帖页并预填正文"
     }
 
-    private func iconName(for kind: DestinationKind) -> String {
-        switch kind {
-        case .markdown:
-            return "doc.text"
-        case .flomo:
-            return "note.text"
-        case .x:
-            return "at"
-        case .jike:
-            return "bubble.left.and.bubble.right"
-        case .customWebhook:
-            return "network"
-        }
-    }
-
     private func chipBackground(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
         if isSucceeded {
-            return Color.green.opacity(0.18)
+            return Color.green.opacity(0.16)
         }
         if isFailed {
-            return Color.red.opacity(0.16)
+            return Color.red.opacity(0.15)
         }
         if isSelected {
-            return Color.accentColor
+            return Color(nsColor: .labelColor)
         }
-        return Color.primary.opacity(0.06)
+        return Color.primary.opacity(0.05)
     }
 
     private func chipForeground(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
@@ -672,22 +659,22 @@ struct CapturePanelView: View {
             return .red
         }
         if isSelected {
-            return .white
+            return Color(nsColor: .windowBackgroundColor)
         }
         return .primary
     }
 
     private func chipBorder(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
         if isSucceeded {
-            return Color.green.opacity(0.45)
+            return Color.green.opacity(0.42)
         }
         if isFailed {
-            return Color.red.opacity(0.5)
+            return Color.red.opacity(0.45)
         }
         if isSelected {
-            return Color.accentColor
+            return Color(nsColor: .labelColor)
         }
-        return Color.primary.opacity(0.12)
+        return Color.primary.opacity(0.11)
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {

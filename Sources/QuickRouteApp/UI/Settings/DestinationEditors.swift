@@ -3,6 +3,68 @@ import QuickRouteAdapters
 import QuickRouteCore
 import SwiftUI
 
+// MARK: - Shared Destination Detail Header
+
+/// 所有出口编辑器顶部统一 Header：大图标 + 标题 + 一句话描述 + 右侧渠道属性胶囊 + 「启用此出口」大号开关。
+private struct DestinationEditorHeader: View {
+    let destination: DestinationConfig
+    @Bindable var controller: AppController
+    let subtitle: String
+    var overrideName: String? = nil
+    var overrideIsPublicChannel: Bool? = nil
+
+    private var isSupported: Bool {
+        controller.isDestinationSupported(destination.kind)
+    }
+
+    private var displayName: String {
+        let candidate = (overrideName ?? destination.name).trimmingCharacters(in: .whitespacesAndNewlines)
+        return candidate.isEmpty ? destination.name : candidate
+    }
+
+    private var isPublicChannel: Bool {
+        overrideIsPublicChannel ?? destination.isPublicChannel
+    }
+
+    var body: some View {
+        SettingsPageHeader(
+            systemImage: DestinationVisuals.iconName(for: destination.kind),
+            title: displayName,
+            subtitle: subtitle
+        ) {
+            HStack(spacing: 10) {
+                StatusPill(
+                    text: isPublicChannel ? "公域" : "私域",
+                    color: isPublicChannel ? .orange : .green
+                )
+
+                HStack(spacing: 6) {
+                    Text("启用此出口")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { destination.isEnabled },
+                            set: { newValue in
+                                var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
+                                updated.isEnabled = newValue
+                                Task {
+                                    await controller.saveDestination(updated)
+                                }
+                            }
+                        )
+                    )
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+                    .disabled(!isSupported)
+                }
+            }
+        }
+    }
+}
+
 // MARK: - Local Markdown Editor
 
 struct MarkdownDestinationEditor: View {
@@ -31,95 +93,144 @@ struct MarkdownDestinationEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                headerRow
+            VStack(alignment: .leading, spacing: 20) {
+                DestinationEditorHeader(
+                    destination: destination,
+                    controller: controller,
+                    subtitle: "写入本地 Markdown 文件或 Obsidian Vault，支持按日追加与附件归档"
+                )
 
-                GroupBox("根目录授权") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: settings.rootDirectoryPath.isEmpty ? "folder.badge.questionmark" : "folder.fill")
-                                .foregroundStyle(settings.rootDirectoryPath.isEmpty ? .orange : Color.accentColor)
+                SettingsSection("根目录授权", systemImage: "folder") {
+                    HStack(alignment: .center, spacing: 12) {
+                        Image(systemName: settings.rootDirectoryPath.isEmpty ? "folder.badge.questionmark" : "folder.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(settings.rootDirectoryPath.isEmpty ? .orange : Color.accentColor)
+                            .frame(width: 18)
 
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(settings.rootDirectoryPath.isEmpty ? "尚未选择 Markdown / Obsidian 根目录" : settings.rootDirectoryPath)
-                                .font(.system(size: 11, design: .monospaced))
+                                .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(settings.rootDirectoryPath.isEmpty ? .orange : .primary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
 
-                            Spacer()
-
-                            Button("选择根目录...") {
-                                pickRootDirectory()
-                            }
-                            .controlSize(.small)
+                            Text("支持选择本地 Obsidian Vault 或任意笔记文件夹，保存 Security-Scoped Bookmark 权限。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                        Text("支持选择本地 Obsidian Vault 或任意笔记文件夹，保存 Security-Scoped Bookmark 权限。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        Button("选择根目录...") {
+                            pickRootDirectory()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
                     }
-                    .padding(6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
                 }
 
-                GroupBox("写入模式与路径") {
-                    VStack(alignment: .leading, spacing: 10) {
+                SettingsSection("写入模式与路径", systemImage: "doc.plaintext") {
+                    SettingsRow(title: "写入模式") {
                         Picker("写入模式", selection: $settings.writeMode) {
-                            Text("按日追加 (Daily Note)").tag(MarkdownDestinationSettings.WriteMode.appendDailyNote)
-                            Text("每条独立文件").tag(MarkdownDestinationSettings.WriteMode.newFilePerCapture)
+                            Text("按日追加").tag(MarkdownDestinationSettings.WriteMode.appendDailyNote)
+                            Text("独立文件").tag(MarkdownDestinationSettings.WriteMode.newFilePerCapture)
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
 
-                        if settings.writeMode == .appendDailyNote {
-                            labeledField("Daily 文件命名", placeholder: "yyyy-MM-dd'.md'", text: $settings.dailyFilePattern)
-                        } else {
-                            labeledField("独立文件命名", placeholder: "yyyy-MM-dd-HHmmss'.md'", text: $settings.newFilePattern)
-                        }
+                    SettingsCardDivider()
 
-                        labeledField("附件目录", placeholder: "attachments", text: $settings.attachmentsSubdir)
+                    if settings.writeMode == .appendDailyNote {
+                        SettingsInputRow(
+                            "Daily 文件命名",
+                            placeholder: "yyyy-MM-dd'.md'",
+                            text: $settings.dailyFilePattern
+                        )
+                    } else {
+                        SettingsInputRow(
+                            "独立文件命名",
+                            placeholder: "yyyy-MM-dd-HHmmss'.md'",
+                            text: $settings.newFilePattern
+                        )
+                    }
 
+                    SettingsCardDivider()
+
+                    SettingsInputRow(
+                        "附件目录",
+                        placeholder: "attachments",
+                        text: $settings.attachmentsSubdir
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsRow(title: "图片引用语法") {
                         Picker("图片引用语法", selection: $settings.imageLinkStyle) {
                             Text("标准 Markdown (![](...))").tag(MarkdownDestinationSettings.ImageLinkStyle.standardMarkdown)
                             Text("Obsidian Wikilink (![[...]])").tag(MarkdownDestinationSettings.ImageLinkStyle.obsidianWikilink)
                         }
+                        .labelsHidden()
+                        .frame(width: 230)
                     }
-                    .padding(6)
                 }
 
-                GroupBox("条目模板与 Frontmatter") {
-                    VStack(alignment: .leading, spacing: 10) {
+                SettingsSection("条目模板与 Frontmatter", systemImage: "curlybraces") {
+                    VStack(alignment: .leading, spacing: 8) {
                         Text("条目模板（支持 {{HH:mm}}、{{text}}、{{images}}、{{tags}}、{{date}}）")
-                            .font(.system(size: 11))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
 
-                        TextEditor(text: $settings.entryTemplate)
-                            .font(.system(size: 12, design: .monospaced))
-                            .frame(height: 64)
-                            .padding(4)
-                            .background(Color.primary.opacity(0.04))
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-
-                        Toggle("新建文件时写入 YAML Frontmatter", isOn: $enableFrontmatter)
-
-                        if enableFrontmatter {
-                            TextEditor(text: $frontmatterText)
-                                .font(.system(size: 12, design: .monospaced))
-                                .frame(height: 58)
-                                .padding(4)
-                                .background(Color.primary.opacity(0.04))
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        }
-
-                        Toggle("条目末尾自动追加 #标签 行 (appendTagsLine)", isOn: $settings.appendTagsLine)
+                        SettingsCodeEditor(
+                            text: $settings.entryTemplate,
+                            minHeight: 72,
+                            maxHeight: 96
+                        )
                     }
-                    .padding(6)
+                    .padding(14)
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "写入 YAML Frontmatter",
+                        subtitle: "仅在新建 Markdown 文件顶部插入 Frontmatter 元数据"
+                    ) {
+                        Toggle("", isOn: $enableFrontmatter)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
+
+                    if enableFrontmatter {
+                        SettingsCodeEditor(
+                            text: $frontmatterText,
+                            minHeight: 62,
+                            maxHeight: 88
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                    }
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "条目末尾自动追加 #标签 行",
+                        subtitle: "自动汇总正文中出现的标签并应用 appendTagsLine"
+                    ) {
+                        Toggle("", isOn: $settings.appendTagsLine)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                    }
                 }
 
                 if let statusMessage {
-                    diagnosticBanner(message: statusMessage, isError: statusIsError)
+                    DiagnosticBanner(message: statusMessage, isError: statusIsError)
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Spacer()
+
                     Button("保存配置") {
                         Task {
                             await persistConfig()
@@ -130,11 +241,9 @@ struct MarkdownDestinationEditor: View {
                     .buttonStyle(.bordered)
 
                     Button {
-                        Task {
-                            await runConnectionTest()
-                        }
+                        Task { await runConnectionTest() }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             if isTesting {
                                 ProgressView().controlSize(.mini)
                             }
@@ -145,7 +254,7 @@ struct MarkdownDestinationEditor: View {
                     .disabled(isTesting)
                 }
             }
-            .padding(16)
+            .padding(24)
         }
         .onChange(of: settings.writeMode) { _, _ in
             Task { await persistConfig() }
@@ -162,32 +271,6 @@ struct MarkdownDestinationEditor: View {
         .onDisappear {
             guard controller.destinations.contains(where: { $0.id == destination.id }) else { return }
             Task { await persistConfig() }
-        }
-    }
-
-    private var headerRow: some View {
-        HStack {
-            Label(destination.name, systemImage: "doc.text")
-                .font(.system(size: 15, weight: .semibold))
-            Spacer()
-            Text("私域笔记")
-                .font(.system(size: 11))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Color.green.opacity(0.14))
-                .foregroundStyle(.green)
-                .clipShape(Capsule())
-        }
-    }
-
-    private func labeledField(_ label: String, placeholder: String, text: Binding<String>) -> some View {
-        HStack {
-            Text(label)
-                .font(.system(size: 12))
-                .frame(width: 96, alignment: .leading)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12, design: .monospaced))
         }
     }
 
@@ -218,7 +301,7 @@ struct MarkdownDestinationEditor: View {
         var resolvedSettings = settings
         resolvedSettings.frontmatterTemplate = enableFrontmatter ? frontmatterText : nil
 
-        var updated = destination
+        var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
         updated.settings = .markdown(resolvedSettings)
         return updated
     }
@@ -271,83 +354,77 @@ struct FlomoDestinationEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Label(destination.name, systemImage: "note.text")
-                        .font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    Text("Keychain 加密")
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.14))
-                        .foregroundStyle(Color.accentColor)
-                        .clipShape(Capsule())
-                }
+            VStack(alignment: .leading, spacing: 20) {
+                DestinationEditorHeader(
+                    destination: destination,
+                    controller: controller,
+                    subtitle: "通过个人专属 Webhook 快速写入 flomo 浮墨笔记"
+                )
 
-                GroupBox("专属 Webhook 地址") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 6) {
-                            Group {
-                                if showSecret {
-                                    TextField("https://flomoapp.com/iwh/...", text: $webhookURL)
-                                } else {
-                                    SecureField("https://flomoapp.com/iwh/...", text: $webhookURL)
-                                }
-                            }
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
-                            .onChange(of: webhookURL) { _, _ in
-                                hasUnsavedEdits = true
-                            }
-                            .onSubmit {
-                                Task { await saveSecretOnly() }
-                            }
-
-                            Button {
-                                showSecret.toggle()
-                            } label: {
-                                Image(systemName: showSecret ? "eye.slash" : "eye")
-                                    .font(.system(size: 12))
-                            }
-                            .buttonStyle(.bordered)
-                            .help(showSecret ? "隐藏 Webhook URL" : "显示 Webhook URL")
+                SettingsSection("专属 Webhook 地址", systemImage: "key.fill") {
+                    SettingsInputRow(
+                        "Webhook URL",
+                        placeholder: "https://flomoapp.com/iwh/...",
+                        text: $webhookURL,
+                        isMonospaced: true,
+                        isSecure: !showSecret
+                    ) {
+                        Button {
+                            showSecret.toggle()
+                        } label: {
+                            Image(systemName: showSecret ? "eye.slash" : "eye")
+                                .font(.system(size: 12))
+                                .frame(width: 24, height: 20)
                         }
-
-                        HStack {
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.green)
-                            Text("Webhook URL 仅存入 macOS Keychain（键：\(settings.webhookKeychainKey)），绝不明文写入 config.json。")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(showSecret ? "隐藏 Webhook URL" : "显示 Webhook URL")
                     }
-                    .padding(6)
+                    .onChange(of: webhookURL) { _, _ in
+                        hasUnsavedEdits = true
+                    }
+                    .onSubmit {
+                        Task { await saveSecretOnly() }
+                    }
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "系统钥匙串隔离存储",
+                        subtitle: "Webhook URL 仅存入 macOS Keychain（键：\(settings.webhookKeychainKey)），绝不明文写入 config.json。"
+                    ) {
+                        StatusPill(text: "Keychain 加密", color: .green)
+                    }
                 }
 
-                HStack(alignment: .top, spacing: 8) {
+                HStack(alignment: .top, spacing: 9) {
                     Image(systemName: "info.circle.fill")
+                        .font(.system(size: 13))
                         .foregroundStyle(.orange)
                         .padding(.top, 1)
-                    Text("官方 Webhook 仅接收文本，带图时将发出警告并仅发送文字")
+                    Text("官方 Webhook 仅接收文本，带图时将发出警告并仅发送文字。")
                         .font(.system(size: 12))
                         .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.orange.opacity(0.12))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
+                )
 
                 if let statusMessage {
-                    diagnosticBanner(message: statusMessage, isError: statusIsError)
+                    DiagnosticBanner(message: statusMessage, isError: statusIsError)
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     if hasUnsavedEdits {
-                        Text("有未保存凭据修改")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.orange)
+                        StatusPill(text: "有未保存凭据修改", color: .orange)
                     }
 
                     Spacer()
@@ -360,7 +437,7 @@ struct FlomoDestinationEditor: View {
                     Button {
                         Task { await runConnectionTest() }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             if isTesting {
                                 ProgressView().controlSize(.mini)
                             }
@@ -371,7 +448,7 @@ struct FlomoDestinationEditor: View {
                     .disabled(isTesting)
                 }
             }
-            .padding(16)
+            .padding(24)
         }
         .onAppear {
             webhookURL = controller.loadKeychainSecret(forKey: settings.webhookKeychainKey) ?? ""
@@ -391,7 +468,7 @@ struct FlomoDestinationEditor: View {
         let trimmed = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
-            var updated = destination
+            var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
             updated.settings = .flomo(settings)
             await controller.saveDestination(updated)
             hasUnsavedEdits = false
@@ -412,7 +489,7 @@ struct FlomoDestinationEditor: View {
             try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
             hasUnsavedEdits = false
 
-            var config = destination
+            var config = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
             config.settings = .flomo(settings)
             await controller.saveDestination(config)
 
@@ -477,7 +554,15 @@ struct CustomWebhookDestinationEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 20) {
+                DestinationEditorHeader(
+                    destination: destination,
+                    controller: controller,
+                    subtitle: "连接个人站点、Memos、Notion Proxy 或任意 REST HTTP 接口",
+                    overrideName: name,
+                    overrideIsPublicChannel: isPublicChannel
+                )
+
                 basicSection
                 endpointSection
                 headersSection
@@ -485,7 +570,7 @@ struct CustomWebhookDestinationEditor: View {
                 bodyTemplateSection
                 testAndDiagnosticsSection
             }
-            .padding(16)
+            .padding(24)
         }
         .onAppear {
             loadSecretsFromKeychain()
@@ -506,65 +591,54 @@ struct CustomWebhookDestinationEditor: View {
     }
 
     private var basicSection: some View {
-        GroupBox("基本信息") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("出口名称")
-                        .font(.system(size: 12))
-                        .frame(width: 72, alignment: .leading)
-                    TextField("例如：个人站点草稿 / Memos", text: $name)
-                        .textFieldStyle(.roundedBorder)
-                }
+        SettingsSection("基本信息", systemImage: "tag") {
+            SettingsInputRow(
+                "出口名称",
+                placeholder: "例如：个人站点草稿 / Memos",
+                text: $name,
+                isMonospaced: false
+            )
 
-                Toggle("是否公开渠道（开启后每次打开浮窗默认不自动勾选，防误发）", isOn: $isPublicChannel)
-                    .font(.system(size: 12))
+            SettingsCardDivider()
+
+            SettingsRow(
+                title: "公开渠道保护",
+                subtitle: "开启后每次打开捕捉浮窗默认不自动勾选，防误发"
+            ) {
+                Toggle("", isOn: $isPublicChannel)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
             }
-            .padding(6)
         }
     }
 
     private var endpointSection: some View {
-        GroupBox("主请求配置") {
-            HStack(spacing: 8) {
+        SettingsSection("主请求配置", systemImage: "arrow.up.right.circle") {
+            HStack(alignment: .center, spacing: 10) {
                 Picker("Method", selection: $settings.method) {
                     ForEach(CustomWebhookSettings.HTTPMethod.allCases, id: \.self) { method in
                         Text(method.rawValue).tag(method)
                     }
                 }
                 .labelsHidden()
-                .frame(width: 82)
+                .frame(width: 86)
 
                 TextField("https://api.example.com/v1/contents", text: $settings.endpointURL)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
+                    .dandriftTextField(monospaced: true)
             }
-            .padding(6)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
     private var headersSection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 8) {
-                if settings.headers.isEmpty {
-                    Text("暂无自定义请求头，可点击右上角添加或一键填入浏览器 User-Agent。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach($settings.headers) { $entry in
-                        headerRow(entry: $entry)
-                    }
-                }
-            }
-            .padding(6)
-        } label: {
-            HStack {
-                Text("请求头 (Headers)")
-                    .font(.system(size: 12, weight: .semibold))
-                Spacer()
+        SettingsSection("请求头 (Headers)", systemImage: "list.bullet.rectangle") {
+            HStack(spacing: 6) {
                 Button("+ 浏览器 User-Agent") {
                     insertBrowserUserAgentHeader()
                 }
                 .controlSize(.small)
+                .buttonStyle(.bordered)
 
                 Button("+ 添加 Header") {
                     settings.headers.append(
@@ -572,6 +646,41 @@ struct CustomWebhookDestinationEditor: View {
                     )
                 }
                 .controlSize(.small)
+                .buttonStyle(.bordered)
+            }
+        } content: {
+            if settings.headers.isEmpty {
+                SettingsRow(
+                    title: "暂无自定义请求头",
+                    subtitle: "可点击右上角添加自定义 Header 或一键填入浏览器 User-Agent"
+                ) {
+                    EmptyView()
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("Header Name")
+                        .frame(width: 140, alignment: .leading)
+                    Text("Header Value")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("敏感")
+                        .frame(width: 34, alignment: .center)
+                    Spacer()
+                        .frame(width: 24)
+                }
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.top, 9)
+                .padding(.bottom, 6)
+
+                SettingsCardDivider()
+
+                ForEach(Array($settings.headers.enumerated()), id: \.element.id) { index, $entry in
+                    if index > 0 {
+                        SettingsCardDivider()
+                    }
+                    headerRow(entry: $entry)
+                }
             }
         }
     }
@@ -580,27 +689,26 @@ struct CustomWebhookDestinationEditor: View {
         let entryID = entry.wrappedValue.id
         let isSecret = entry.wrappedValue.isSecret
 
-        return HStack(spacing: 6) {
+        return HStack(alignment: .center, spacing: 8) {
             TextField("Header Name", text: entry.key)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11, design: .monospaced))
-                .frame(width: 130)
+                .dandriftTextField(monospaced: true)
+                .frame(width: 140)
 
-            if isSecret {
-                SecureField(
-                    "敏感值（存入钥匙串）",
-                    text: Binding(
-                        get: { secretHeaderValues[entryID] ?? "" },
-                        set: { secretHeaderValues[entryID] = $0 }
+            Group {
+                if isSecret {
+                    SecureField(
+                        "敏感值（存入钥匙串）",
+                        text: Binding(
+                            get: { secretHeaderValues[entryID] ?? "" },
+                            set: { secretHeaderValues[entryID] = $0 }
+                        )
                     )
-                )
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 11, design: .monospaced))
-            } else {
-                TextField("Header Value", text: entry.value)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 11, design: .monospaced))
+                } else {
+                    TextField("Header Value", text: entry.value)
+                }
             }
+            .dandriftTextField(monospaced: true)
+            .frame(maxWidth: .infinity)
 
             Toggle(isOn: Binding(
                 get: { entry.wrappedValue.isSecret },
@@ -611,124 +719,147 @@ struct CustomWebhookDestinationEditor: View {
                 Image(systemName: isSecret ? "lock.fill" : "lock.open")
                     .font(.system(size: 11))
                     .foregroundStyle(isSecret ? .orange : .secondary)
+                    .frame(width: 18, height: 18)
             }
             .toggleStyle(.button)
             .controlSize(.small)
+            .frame(width: 34)
             .help("标记为敏感字段（值存入系统 Keychain，不写入 config.json）")
 
             Button {
                 removeHeader(id: entryID)
             } label: {
                 Image(systemName: "trash")
-                    .font(.system(size: 11))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
             }
             .buttonStyle(.plain)
+            .help("删除此请求头")
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
     }
 
     private var mediaUploadSection: some View {
-        GroupBox("两步媒体上传（可选）") {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("先上传图片提取 URL，再渲染主请求模板", isOn: $settings.mediaUploadStep.isEnabled)
-                    .font(.system(size: 12))
+        SettingsSection("两步媒体上传（可选）", systemImage: "photo.on.rectangle") {
+            SettingsRow(
+                title: "启用两步图片上传",
+                subtitle: "先 POST 图片文件提取返回字段中的 URL，再渲染主请求模板"
+            ) {
+                Toggle("", isOn: $settings.mediaUploadStep.isEnabled)
+                    .toggleStyle(.switch)
+                    .labelsHidden()
+            }
 
-                if settings.mediaUploadStep.isEnabled {
+            if settings.mediaUploadStep.isEnabled {
+                SettingsCardDivider()
+
+                SettingsInputRow(
+                    "上传 URL",
+                    placeholder: "https://api.example.com/v1/media/upload",
+                    text: $settings.mediaUploadStep.endpointURL
+                )
+
+                SettingsCardDivider()
+
+                SettingsInputRow(
+                    "文件字段名",
+                    placeholder: "file",
+                    text: $settings.mediaUploadStep.fileFieldName
+                )
+
+                SettingsCardDivider()
+
+                SettingsInputRow(
+                    "响应提取路径",
+                    placeholder: "data.url",
+                    text: $settings.mediaUploadStep.responseURLPath
+                )
+
+                SettingsCardDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("上传 URL")
-                            .font(.system(size: 11))
-                            .frame(width: 84, alignment: .leading)
-                        TextField("https://api.example.com/v1/media/upload", text: $settings.mediaUploadStep.endpointURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11, design: .monospaced))
+                        Text("附加表单字段（可选）")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("+ 添加字段") {
+                            extraFormRows.append(ExtraFormFieldRow(id: UUID(), key: "", value: ""))
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
                     }
 
-                    HStack(spacing: 12) {
-                        HStack {
-                            Text("文件字段名")
-                                .font(.system(size: 11))
-                                .frame(width: 84, alignment: .leading)
-                            TextField("file", text: $settings.mediaUploadStep.fileFieldName)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11, design: .monospaced))
-                        }
-
-                        HStack {
-                            Text("响应提取路径")
-                                .font(.system(size: 11))
-                            TextField("data.url", text: $settings.mediaUploadStep.responseURLPath)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 11, design: .monospaced))
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("附加表单字段（可选）")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("+ 字段") {
-                                extraFormRows.append(ExtraFormFieldRow(id: UUID(), key: "", value: ""))
+                    ForEach($extraFormRows) { $row in
+                        HStack(spacing: 8) {
+                            TextField("字段名", text: $row.key)
+                                .dandriftTextField(monospaced: true)
+                                .frame(width: 140)
+                            TextField("字段值", text: $row.value)
+                                .dandriftTextField(monospaced: true)
+                            Button {
+                                extraFormRows.removeAll { $0.id == row.id }
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.secondary)
                             }
-                            .controlSize(.mini)
-                        }
-
-                        ForEach($extraFormRows) { $row in
-                            HStack(spacing: 6) {
-                                TextField("字段名", text: $row.key)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .frame(width: 120)
-                                TextField("字段值", text: $row.value)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 11, design: .monospaced))
-                                Button {
-                                    extraFormRows.removeAll { $0.id == row.id }
-                                } label: {
-                                    Image(systemName: "xmark.circle")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(6)
         }
     }
 
     private var bodyTemplateSection: some View {
-        GroupBox("Body 模板编辑器") {
-            VStack(alignment: .leading, spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Self.bodyVariables, id: \.self) { variable in
-                            Button(variable) {
-                                insertTemplateVariable(variable)
-                            }
-                            .controlSize(.mini)
-                            .buttonStyle(.bordered)
-                            .font(.system(size: 10, design: .monospaced))
+        SettingsSection("Body 模板编辑器", systemImage: "curlybraces") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("点击插入模板变量")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+
+                FlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(Self.bodyVariables, id: \.self) { variable in
+                        Button {
+                            insertTemplateVariable(variable)
+                        } label: {
+                            Text(variable)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    Capsule()
+                                        .fill(Color.primary.opacity(0.055))
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                                )
                         }
+                        .buttonStyle(.plain)
                     }
                 }
 
-                TextEditor(text: $settings.bodyTemplate)
-                    .font(.system(size: 12, design: .monospaced))
-                    .frame(minHeight: 110)
-                    .padding(4)
-                    .background(Color.primary.opacity(0.04))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                SettingsCodeEditor(
+                    text: $settings.bodyTemplate,
+                    minHeight: 120
+                )
             }
-            .padding(6)
+            .padding(14)
         }
     }
 
     private var testAndDiagnosticsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Spacer()
+
                 Button("保存配置") {
                     Task {
                         if await persistAll() != nil {
@@ -740,12 +871,10 @@ struct CustomWebhookDestinationEditor: View {
                 }
                 .buttonStyle(.bordered)
 
-                Spacer()
-
                 Button {
                     Task { await runTestRequest() }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         if isTesting {
                             ProgressView().controlSize(.mini)
                         }
@@ -756,20 +885,27 @@ struct CustomWebhookDestinationEditor: View {
                 .disabled(isTesting)
             }
 
-            DisclosureGroup("响应诊断预览", isExpanded: $isDiagnosticsExpanded) {
-                Group {
-                    if let diagnosticMessage {
-                        diagnosticBanner(message: diagnosticMessage, isError: diagnosticIsError, selectable: true)
-                    } else {
-                        Text("点击「发送测试请求」后，将在此展示 HTTP 状态码与截断响应体摘要（敏感请求头已自动脱敏）。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 4)
+            DandriftCard(cornerRadius: 12, padding: 14) {
+                DisclosureGroup("响应诊断预览", isExpanded: $isDiagnosticsExpanded) {
+                    Group {
+                        if let diagnosticMessage {
+                            DiagnosticBanner(
+                                message: diagnosticMessage,
+                                isError: diagnosticIsError,
+                                selectable: true
+                            )
+                            .padding(.top, 8)
+                        } else {
+                            Text("点击「发送测试请求」后，将在此展示 HTTP 状态码与截断响应体摘要（敏感请求头已自动脱敏）。")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 6)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .font(.system(size: 12.5, weight: .medium))
             }
-            .font(.system(size: 12, weight: .medium))
         }
     }
 
@@ -882,7 +1018,7 @@ struct CustomWebhookDestinationEditor: View {
             return nil
         }
 
-        var updatedConfig = destination
+        var updatedConfig = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         updatedConfig.name = trimmedName.isEmpty ? "自定义 HTTP" : trimmedName
         updatedConfig.isPublicChannel = isPublicChannel
@@ -938,10 +1074,14 @@ struct XDestinationEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                headerRow
+            VStack(alignment: .leading, spacing: 20) {
+                DestinationEditorHeader(
+                    destination: destination,
+                    controller: controller,
+                    subtitle: "支持零密钥网页 Intent 兜底或 OAuth 2.0 PKCE 直发 X API v2"
+                )
 
-                GroupBox("发送模式") {
+                SettingsSection("发送模式", systemImage: "paperplane") {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("发送模式", selection: $settings.mode) {
                             Text("网页 Intent 零 Key 兜底").tag(XDestinationSettings.Mode.webIntent)
@@ -955,10 +1095,11 @@ struct XDestinationEditor: View {
                                 ? "使用你自己的 X Developer App Client ID，通过系统原生 ASWebAuthenticationSession 授权并直发 X API v2（支持最多 4 张图片直传与 401 自动刷新）。"
                                 : "无需任何 API Key：提交后自动在默认浏览器打开 x.com/intent/post 并预填正文；若附带图片则自动复制首图到剪贴板。"
                         )
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(6)
+                    .padding(14)
                 }
 
                 if settings.mode == .oauth2PKCE {
@@ -969,10 +1110,10 @@ struct XDestinationEditor: View {
                 }
 
                 if let statusMessage {
-                    diagnosticBanner(message: statusMessage, isError: statusIsError)
+                    DiagnosticBanner(message: statusMessage, isError: statusIsError)
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Spacer()
 
                     Button("保存配置") {
@@ -987,7 +1128,7 @@ struct XDestinationEditor: View {
                     Button {
                         Task { await runConnectionTest() }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             if isTesting {
                                 ProgressView().controlSize(.mini)
                             }
@@ -998,7 +1139,7 @@ struct XDestinationEditor: View {
                     .disabled(isTesting || isAuthorizing)
                 }
             }
-            .padding(16)
+            .padding(24)
         }
         .onAppear {
             refreshCredentialStatus()
@@ -1012,121 +1153,116 @@ struct XDestinationEditor: View {
         }
     }
 
-    private var headerRow: some View {
-        HStack {
-            Label(destination.name, systemImage: "at")
-                .font(.system(size: 15, weight: .semibold))
-            Spacer()
-            Text("公域社交")
-                .font(.system(size: 11))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 2)
-                .background(Color.orange.opacity(0.16))
-                .foregroundStyle(.orange)
-                .clipShape(Capsule())
-        }
-    }
-
     private var oauthConfigurationSection: some View {
-        GroupBox("OAuth 2.0 PKCE 应用参数") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Client ID")
-                        .font(.system(size: 12))
-                        .frame(width: 84, alignment: .leading)
-                    TextField("输入 X Developer App Client ID", text: $settings.clientID)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                }
+        SettingsSection("OAuth 2.0 PKCE 应用参数", systemImage: "app.badge.checkmark") {
+            SettingsInputRow(
+                "Client ID",
+                placeholder: "输入 X Developer App Client ID",
+                text: $settings.clientID
+            )
 
-                HStack {
-                    Text("Redirect URI")
-                        .font(.system(size: 12))
-                        .frame(width: 84, alignment: .leading)
-                    TextField("quickroute://oauth/x", text: $settings.oauthRedirectURI)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12, design: .monospaced))
-                    if settings.oauthRedirectURI != "quickroute://oauth/x" {
-                        Button("恢复默认") {
-                            settings.oauthRedirectURI = "quickroute://oauth/x"
-                        }
-                        .controlSize(.small)
+            SettingsCardDivider()
+
+            SettingsInputRow(
+                "Redirect URI",
+                placeholder: "quickroute://oauth/x",
+                text: $settings.oauthRedirectURI
+            ) {
+                if settings.oauthRedirectURI != "quickroute://oauth/x" {
+                    Button("恢复默认") {
+                        settings.oauthRedirectURI = "quickroute://oauth/x"
                     }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
                 }
-
-                Text("请在 X Developer Portal 将 App Type 设为 Native App，并将 Callback URI 配置为 \(settings.oauthRedirectURI.isEmpty ? "quickroute://oauth/x" : settings.oauthRedirectURI)。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
             }
-            .padding(6)
+
+            SettingsCardDivider()
+
+            SettingsRow(
+                title: "Developer Portal 回调设置",
+                subtitle: "请将 App Type 设为 Native App，并将 Callback URI 配置为 \(settings.oauthRedirectURI.isEmpty ? "quickroute://oauth/x" : settings.oauthRedirectURI)。"
+            ) {
+                EmptyView()
+            }
         }
     }
 
     private var oauthCredentialsSection: some View {
-        GroupBox("Keychain 授权状态") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(hasCredentials ? Color.green : Color.orange)
-                        .frame(width: 9, height: 9)
-
-                    Text(
-                        hasCredentials
-                            ? (hasRefreshToken ? "已授权（Access + Refresh Token 已存 Keychain）" : "已授权（Access Token 已存 Keychain）")
-                            : "未授权（需完成 OAuth 登录获取 Token）"
-                    )
-                    .font(.system(size: 12, weight: .medium))
-
-                    Spacer()
-                }
-
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await runOAuthAuthorization() }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if isAuthorizing {
-                                ProgressView().controlSize(.mini)
-                            }
-                            Text(isAuthorizing ? "授权中..." : (hasCredentials ? "重新授权" : "授权登录"))
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(
-                        isAuthorizing
-                            || isTesting
-                            || settings.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    )
-
-                    Button("清除授权", role: .destructive) {
-                        clearAuthorization()
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!hasCredentials || isAuthorizing || isTesting)
-                }
-
-                Text("权限范围：tweet.write、users.read、media.write、offline.access；Token 仅存于 macOS Keychain，绝不写入 config.json。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
+        SettingsSection("Keychain 授权状态", systemImage: "lock.fill") {
+            SettingsRow(
+                title: hasCredentials
+                    ? (hasRefreshToken ? "已授权（Access + Refresh Token）" : "已授权（Access Token）")
+                    : "未授权",
+                subtitle: "权限范围：tweet.write、users.read、media.write、offline.access；Token 仅存 macOS Keychain。"
+            ) {
+                StatusPill(
+                    text: hasCredentials ? "凭据就绪" : "需授权",
+                    color: hasCredentials ? .green : .orange
+                )
             }
-            .padding(6)
+
+            SettingsCardDivider()
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { await runOAuthAuthorization() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if isAuthorizing {
+                            ProgressView().controlSize(.mini)
+                        }
+                        Text(isAuthorizing ? "授权中..." : (hasCredentials ? "重新授权" : "授权登录"))
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(
+                    isAuthorizing
+                        || isTesting
+                        || settings.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
+
+                Button("清除授权", role: .destructive) {
+                    clearAuthorization()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!hasCredentials || isAuthorizing || isTesting)
+
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
     private var webIntentSummarySection: some View {
-        GroupBox("网页 Intent 工作流") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("• 零密钥即开即用：勾选 X 提交后，将在默认浏览器打开发帖页并带入完整正文。")
-                    .font(.system(size: 12))
-                Text("• 带图自动兜底：若包含图片附件，会自动把首图写入系统剪贴板，在网页内按 Cmd+V 即可贴图。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Text("• 状态回执诚实标识：网页 Intent 移交后回执记为「半自动移交」，不会伪装为 API 直发成功。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+        SettingsSection("网页 Intent 工作流", systemImage: "safari") {
+            SettingsRow(
+                title: "零密钥即开即用",
+                subtitle: "勾选 X 提交后，将在默认浏览器打开发帖页并带入完整正文。"
+            ) {
+                EmptyView()
             }
-            .padding(6)
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            SettingsCardDivider()
+
+            SettingsRow(
+                title: "带图自动兜底",
+                subtitle: "若包含图片附件，会自动把首图写入系统剪贴板，在网页内按 Cmd+V 即可贴图。"
+            ) {
+                EmptyView()
+            }
+
+            SettingsCardDivider()
+
+            SettingsRow(
+                title: "状态回执诚实标识",
+                subtitle: "网页 Intent 移交后回执记为「半自动移交」，不会伪装为 API 直发成功。"
+            ) {
+                EmptyView()
+            }
         }
     }
 
@@ -1140,7 +1276,7 @@ struct XDestinationEditor: View {
         if resolved.oauthRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolved.oauthRedirectURI = "quickroute://oauth/x"
         }
-        var updated = destination
+        var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
         updated.settings = .x(resolved)
         return updated
     }
@@ -1224,68 +1360,73 @@ struct JikeDestinationEditor: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Label(destination.name, systemImage: "bubble.left.and.bubble.right")
-                        .font(.system(size: 15, weight: .semibold))
-                    Spacer()
-                    Text("半自动 · 零风控")
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.16))
-                        .foregroundStyle(.orange)
-                        .clipShape(Capsule())
-                }
+            VStack(alignment: .leading, spacing: 20) {
+                DestinationEditorHeader(
+                    destination: destination,
+                    controller: controller,
+                    subtitle: "零风控半自动分发：按策略复制内容并跳转 web.okjike.com 粘贴发布"
+                )
 
-                GroupBox("零风控半自动分发说明") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("• 不抓包、不存储网页 Cookie 或私有接口凭据，避免即刻账号风控或接口失效。")
-                            .font(.system(size: 12))
-                        Text("• 提交后按策略把正文或首图写入剪贴板，并自动跳转 https://web.okjike.com 供粘贴发布。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        Text("• 回执严格记录为「半自动移交」，并受公域防误发重置保护。")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                SettingsSection("零风控半自动分发说明", systemImage: "checkmark.shield") {
+                    SettingsRow(
+                        title: "不抓包、不保存 Cookie",
+                        subtitle: "避免即刻账号触发风控或非官方接口失效。"
+                    ) {
+                        StatusPill(text: "零风控", color: .green)
                     }
-                    .padding(6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "剪贴板接力 + 网页直达",
+                        subtitle: "提交后按策略将正文或首图写入剪贴板，并自动跳转 https://web.okjike.com 供粘贴发布。"
+                    ) {
+                        EmptyView()
+                    }
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "回执记录与防误发保护",
+                        subtitle: "回执严格记录为「半自动移交」，并默认受公域重置保护。"
+                    ) {
+                        EmptyView()
+                    }
                 }
 
-                GroupBox("剪贴板与浏览器行为") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Toggle("自动打开浏览器（https://web.okjike.com）", isOn: $settings.autoOpenBrowser)
-                            .font(.system(size: 12))
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("带图时剪贴板写入策略")
-                                .font(.system(size: 12, weight: .medium))
-
-                            Picker("带图剪贴板策略", selection: $settings.imageClipboardStrategy) {
-                                Text("优先复制文字").tag(JikeDestinationSettings.ImageClipboardStrategy.preferText)
-                                Text("优先复制首图").tag(JikeDestinationSettings.ImageClipboardStrategy.preferFirstImage)
-                            }
-                            .pickerStyle(.segmented)
+                SettingsSection("剪贴板与浏览器行为", systemImage: "doc.on.clipboard") {
+                    SettingsRow(
+                        title: "自动打开浏览器",
+                        subtitle: "提交后在默认浏览器打开 https://web.okjike.com"
+                    ) {
+                        Toggle("", isOn: $settings.autoOpenBrowser)
+                            .toggleStyle(.switch)
                             .labelsHidden()
-
-                            Text(
-                                settings.imageClipboardStrategy == .preferText
-                                    ? "图文同时存在时优先复制完整文案到剪贴板，图片可在网页中手动拖入或粘贴。"
-                                    : "图文同时存在时优先复制第一张图片到剪贴板（纯图片无文字时始终复制首图）。"
-                            )
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                        }
                     }
-                    .padding(6)
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "带图时剪贴板写入策略",
+                        subtitle: settings.imageClipboardStrategy == .preferText
+                            ? "图文并存时优先复制完整文案，图片可在网页中手动拖入或粘贴。"
+                            : "图文并存时优先复制第一张图片（纯图片无文字时始终复制首图）。"
+                    ) {
+                        Picker("带图剪贴板策略", selection: $settings.imageClipboardStrategy) {
+                            Text("优先复制文字").tag(JikeDestinationSettings.ImageClipboardStrategy.preferText)
+                            Text("优先复制首图").tag(JikeDestinationSettings.ImageClipboardStrategy.preferFirstImage)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 210)
+                    }
                 }
 
                 if let statusMessage {
-                    diagnosticBanner(message: statusMessage, isError: statusIsError)
+                    DiagnosticBanner(message: statusMessage, isError: statusIsError)
                 }
 
-                HStack {
+                HStack(spacing: 10) {
                     Spacer()
 
                     Button("保存配置") {
@@ -1300,7 +1441,7 @@ struct JikeDestinationEditor: View {
                     Button {
                         Task { await runConnectionTest() }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 5) {
                             if isTesting {
                                 ProgressView().controlSize(.mini)
                             }
@@ -1311,7 +1452,7 @@ struct JikeDestinationEditor: View {
                     .disabled(isTesting)
                 }
             }
-            .padding(16)
+            .padding(24)
         }
         .onChange(of: settings.autoOpenBrowser) { _, _ in
             Task { await persistConfig() }
@@ -1326,7 +1467,7 @@ struct JikeDestinationEditor: View {
     }
 
     private func currentDestinationConfig() -> DestinationConfig {
-        var updated = destination
+        var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
         updated.settings = .jike(settings)
         return updated
     }
@@ -1351,30 +1492,4 @@ struct JikeDestinationEditor: View {
             statusIsError = true
         }
     }
-}
-
-// MARK: - Shared Diagnostic Banner
-
-private func diagnosticBanner(message: String, isError: Bool, selectable: Bool = false) -> some View {
-    HStack(alignment: .top, spacing: 8) {
-        Image(systemName: isError ? "xmark.octagon.fill" : "checkmark.circle.fill")
-            .font(.system(size: 12))
-            .foregroundStyle(isError ? .red : .green)
-            .padding(.top, 2)
-
-        Group {
-            if selectable {
-                Text(message)
-                    .textSelection(.enabled)
-            } else {
-                Text(message)
-            }
-        }
-        .font(.system(size: 11, design: .monospaced))
-        .foregroundStyle(isError ? .red : .primary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-    .padding(10)
-    .background((isError ? Color.red : Color.green).opacity(0.11))
-    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 }

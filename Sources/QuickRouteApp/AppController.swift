@@ -16,6 +16,13 @@ struct SystemWorkspaceOpener: WorkspaceOpening {
     }
 }
 
+/// `P5` 设置窗口单层导航目标。
+enum SettingsSelection: Hashable {
+    case general
+    case permissionsAndAbout
+    case destination(UUID)
+}
+
 /// `QuickRouteApp` 主应用协调器：负责服务装配、全局热键响应、悬浮窗调度与真实多出口分发闭环。
 @MainActor
 @Observable
@@ -50,6 +57,7 @@ final class AppController {
     var transientToastMessage: String?
     var lightboxImage: AttachmentImage?
     var isQueuePopoverPresented: Bool = false
+    var requestedSettingsSelection: SettingsSelection?
 
     var displayPendingRetryCount: Int {
         storedRetryCount
@@ -213,9 +221,12 @@ final class AppController {
         }
     }
 
-    /// 打开 `P5` 设置与权限窗口（`Cmd+,` 或菜单栏入口）。
-    func openSettingsWindow() {
+    /// 打开 `P5` 设置与权限窗口（`Cmd+,` 或菜单栏入口），支持直达指定分栏或出口详情。
+    func openSettingsWindow(selecting selection: SettingsSelection? = nil) {
         permissionManager.refresh()
+        if let selection {
+            requestedSettingsSelection = selection
+        }
 
         if let window = panelWindow, window.isVisible, !panelState.hasContent {
             hidePanelPreservingDraft()
@@ -1027,6 +1038,8 @@ final class AppController {
         let window = NSWindow(contentViewController: hosting)
         window.title = "\(environment.displayName) 设置与权限"
         window.styleMask = [.titled, .closable, .miniaturizable]
+        window.titlebarAppearsTransparent = true
+        window.setContentSize(NSSize(width: 780, height: 560))
         window.isReleasedWhenClosed = false
         window.level = .floating
         window.center()
