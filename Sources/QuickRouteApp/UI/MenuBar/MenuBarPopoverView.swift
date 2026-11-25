@@ -201,8 +201,8 @@ struct MenuBarPopoverView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    FlowLayout(spacing: 5, lineSpacing: 5) {
-                        ForEach(Array(enabledDestinations.enumerated()), id: \.element.id) { index, destination in
+                    FlowLayout(spacing: 6, lineSpacing: 6) {
+                        ForEach(enabledDestinations) { destination in
                             Button {
                                 dismiss()
                                 controller.openSettingsWindow(selecting: .destination(destination.id))
@@ -216,15 +216,9 @@ struct MenuBarPopoverView: View {
                                         .font(.system(size: 11, weight: .medium))
                                         .foregroundStyle(.primary)
                                         .lineLimit(1)
-
-                                    if index < 9 {
-                                        Text("⌘\(index + 1)")
-                                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(.secondary)
-                                    }
                                 }
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3.5)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                                 .background(
                                     Capsule()
                                         .fill(Color.primary.opacity(0.055))
@@ -357,15 +351,15 @@ struct MenuBarPopoverView: View {
                 dismiss()
                 controller.openSettingsWindow()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11.5))
                     Text("设置")
                         .font(.system(size: 12, weight: .medium))
-                    KeycapBadge(text: "⌘,", fontSize: 9.5)
                 }
             }
             .keyboardShortcut(",", modifiers: .command)
+            .help("设置与权限 (⌘,)")
 
             toolbarButton(item: .onboarding) {
                 dismiss()
@@ -384,13 +378,11 @@ struct MenuBarPopoverView: View {
             toolbarButton(item: .quit) {
                 NSApplication.shared.terminate(nil)
             } label: {
-                HStack(spacing: 5) {
-                    Text("退出")
-                        .font(.system(size: 12, weight: .medium))
-                    KeycapBadge(text: "⌘Q", fontSize: 9.5)
-                }
+                Text("退出")
+                    .font(.system(size: 12, weight: .medium))
             }
             .keyboardShortcut("q", modifiers: .command)
+            .help("退出 \(controller.environment.displayName) (⌘Q)")
         }
     }
 
