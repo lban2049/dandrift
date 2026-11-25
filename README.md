@@ -66,6 +66,20 @@
 3. 依据文档与测试实现功能；
 4. 运行完整测试套并执行验收清单，更新 `CHANGELOG.md` 后提交。
 
+### 本地构建、测试与发布（开发 / 发布环境隔离）
+
+```bash
+# 1. 运行架构边界检查、零警告编译与全量单元测试
+./scripts/run-tests.sh
+
+# 2. 构建开发环境包（数据目录 QuickRoute-Dev，Keychain 独立，绝不污染正式版）
+./scripts/build-app.sh
+open build/QuickRoute-Dev.app
+
+# 3. 开发验证通过后，构建 Release 稳定版并安装到 /Applications/QuickRoute.app
+./scripts/install-app.sh --launch
+```
+
 ## 开源社区与安全
 
 - 参与贡献：[CONTRIBUTING.md](CONTRIBUTING.md)

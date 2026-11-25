@@ -70,3 +70,20 @@
 - 保持原子化提交：规范建立、文档迁移、测试编写与功能实现按清晰边界拆分开提交。
 - 每次提交前必须检查 `git status` 与 `git diff`，确认无 `.DS_Store`、临时文件、真实密钥或构建产物误入。
 - 所有 PR 需按 `.github/PULL_REQUEST_TEMPLATE.md` 逐项核对文档、测试与安全检查项。
+
+## 6. 开发环境与发布环境隔离规范
+
+本项目严格区分**开发环境（Dev）**与**发布环境（Release）**，避免开发调试污染日常稳定版配置与凭据：
+
+| 维度 | 开发环境（Dev） | 发布环境（Release / 日常稳定版） |
+| --- | --- | --- |
+| 构建/安装命令 | `./scripts/build-app.sh`（默认 `APP_ENV=dev`） | `./scripts/install-app.sh --launch`（`APP_ENV=release`） |
+| 应用产物路径 | `./build/QuickRoute-Dev.app` | `/Applications/QuickRoute.app`（不可写时回退 `~/Applications/`） |
+| Bundle Identifier | `com.quickroute.app.dev` | `com.quickroute.app` |
+| 数据与缓存目录 | `~/Library/Application Support/QuickRoute-Dev`<br>`~/Library/Caches/QuickRoute-Dev` | `~/Library/Application Support/QuickRoute`<br>`~/Library/Caches/QuickRoute` |
+| Keychain Service | `com.quickroute.app.dev` | `com.quickroute.app` |
+| UI 标识 | 菜单栏与浮窗显示 `DEV` 徽标 | 正式 `QuickRoute` 标识 |
+
+- **硬性规则**：
+  - 开发验证阶段仅在 `./build/QuickRoute-Dev.app` 中测试，**绝不直接修改或覆盖 `/Applications/QuickRoute.app`**。
+  - 仅在开发验证与 `./scripts/run-tests.sh` 全部通过且获得用户确认后，方可执行 `./scripts/install-app.sh --launch` 将稳定版发布至 `/Applications/QuickRoute.app`。
