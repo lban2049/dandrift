@@ -102,6 +102,9 @@ struct CapturePanelView: View {
         .onChange(of: controller.transientToastMessage) { _, _ in
             controller.syncPanelSize()
         }
+        .onChange(of: state.selectedDestinationIDs) { _, _ in
+            controller.syncPanelSize()
+        }
     }
 
     // MARK: - Subviews
@@ -350,25 +353,37 @@ struct CapturePanelView: View {
             }
 
             if state.isXSelected || state.shouldShowFlomoImageNotice || isJikeSelected {
-                HStack(spacing: 12) {
-                    if state.isXSelected {
-                        let count = state.xTextCount
-                        HStack(spacing: 4) {
-                            Text("X 字符权重:")
-                                .foregroundStyle(.secondary)
-                            Text("\(count.weightedLength)/\(count.limit)")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(count.isOverLimit ? Color.red : Color.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    if state.isXSelected || state.shouldShowFlomoImageNotice {
+                        HStack(spacing: 12) {
+                            if state.isXSelected {
+                                let count = state.xTextCount
+                                HStack(spacing: 4) {
+                                    Text("X 字符权重:")
+                                        .foregroundStyle(.secondary)
+                                    Text("\(count.weightedLength)/\(count.limit)")
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundStyle(count.isOverLimit ? Color.red : Color.secondary)
+                                }
+                                .font(.system(size: 12))
+                            }
+
+                            if state.shouldShowFlomoImageNotice {
+                                Label("flomo Webhook 仅发送文字（暂不支持直传图片）", systemImage: "info.circle")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.orange)
+                            }
                         }
-                        .font(.system(size: 12))
                     }
 
-                    if state.shouldShowFlomoImageNotice {
-                        Label("flomo Webhook 仅发送文字（暂不支持直传图片）", systemImage: "info.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.orange)
-                    } else if isJikeSelected {
-                        Label("即刻：半自动复制并准备跳转网页", systemImage: "arrow.up.right.square")
+                    if let xIntentHint = selectedXWebIntentSemanticHint {
+                        Label(xIntentHint, systemImage: "arrow.up.right.square")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if let jikeHint = selectedJikeSemanticHint {
+                        Label(jikeHint, systemImage: "arrow.up.right.square")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -405,9 +420,9 @@ struct CapturePanelView: View {
                     .font(.system(size: 12, weight: isSelected || isSucceeded ? .semibold : .regular))
 
                 if destination.kind == .jike {
-                    Image(systemName: "arrow.up.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .opacity(0.8)
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 10, weight: .medium))
+                        .opacity(0.85)
                 }
 
                 if shortcutIndex <= 9 {
@@ -568,9 +583,44 @@ struct CapturePanelView: View {
     }
 
     private var isJikeSelected: Bool {
-        state.enabledDestinations.contains { dest in
-            dest.kind == .jike && state.isDestinationSelected(dest.id)
+        selectedJikeSettings != nil
+    }
+
+    private var selectedJikeSettings: JikeDestinationSettings? {
+        for dest in state.enabledDestinations where dest.kind == .jike && state.isDestinationSelected(dest.id) {
+            if case let .jike(jikeSettings) = dest.settings {
+                return jikeSettings
+            }
         }
+        return nil
+    }
+
+    private var selectedJikeSemanticHint: String? {
+        guard let jikeSettings = selectedJikeSettings else {
+            return nil
+        }
+        if jikeSettings.autoOpenBrowser {
+            return "即刻：提交后复制内容并打开 web.okjike.com"
+        }
+        return "即刻：提交后仅复制内容到剪贴板（不自动打开网页）"
+    }
+
+    private var selectedXWebIntentSemanticHint: String? {
+        let hasSelectedWebIntentX = state.enabledDestinations.contains { dest in
+            guard dest.kind == .x,
+                  state.isDestinationSelected(dest.id),
+                  case let .x(xSettings) = dest.settings else {
+                return false
+            }
+            return xSettings.mode == .webIntent
+        }
+        guard hasSelectedWebIntentX else {
+            return nil
+        }
+        if !state.images.isEmpty {
+            return "X (Intent)：提交后打开 x.com 发帖页并复制首图"
+        }
+        return "X (Intent)：提交后打开 x.com 发帖页并预填正文"
     }
 
     private func iconName(for kind: DestinationKind) -> String {

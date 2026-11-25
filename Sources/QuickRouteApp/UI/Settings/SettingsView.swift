@@ -321,9 +321,21 @@ struct SettingsView: View {
                 )
                 .id(destination.id)
 
-            case .x, .jike:
-                UpcomingM4DestinationView(destination: destination)
-                    .id(destination.id)
+            case let .x(xSettings):
+                XDestinationEditor(
+                    destination: destination,
+                    initialSettings: xSettings,
+                    controller: controller
+                )
+                .id(destination.id)
+
+            case let .jike(jikeSettings):
+                JikeDestinationEditor(
+                    destination: destination,
+                    initialSettings: jikeSettings,
+                    controller: controller
+                )
+                .id(destination.id)
             }
         } else {
             ContentUnavailableView(
@@ -444,6 +456,11 @@ struct SettingsView: View {
                 Text("macOS 原生快捷捕捉与多出口分发工具")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+
+                Button("打开首次引导...") {
+                    controller.openOnboardingWindow()
+                }
+                .controlSize(.small)
             }
             .padding(6)
         } label: {

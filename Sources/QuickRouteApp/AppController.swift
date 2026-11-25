@@ -64,6 +64,8 @@ final class AppController {
     private var panelWindow: CapturePanelWindow?
     private var settingsWindow: NSWindow?
     private var queueWindow: NSWindow?
+    private var onboardingWindow: NSWindow?
+    private let xOAuthSessionController = XOAuthSessionController()
     private var toastTask: Task<Void, Never>?
     private var autoCloseTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
@@ -216,6 +218,58 @@ final class AppController {
         }
     }
 
+    /// 打开 `P6` 首次启动 3 步引导窗口（首次启动自动弹出，或由菜单栏/设置页手动复测）。
+    func openOnboardingWindow() {
+        permissionManager.refresh()
+
+        if let window = panelWindow, window.isVisible, !panelState.hasContent {
+            hidePanelPreservingDraft()
+        }
+
+        let window = ensureOnboardingWindow()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// 标记首次引导已完成并落盘，同时关闭引导窗口。
+    func completeOnboarding() {
+        var updated = appSettings
+        updated.hasCompletedOnboarding = true
+        appSettings = updated
+        persistSettingsAsync(updated)
+        onboardingWindow?.orderOut(nil)
+    }
+
+    /// 在首次引导第 3 步选择并启用本地 Markdown 根目录。
+    func configureOnboardingMarkdownRoot(path: String, bookmarkData: Data?) async {
+        await ensureBootstrappedReady()
+
+        if var existing = destinations.first(where: { $0.kind == .markdown }),
+           case var .markdown(mdSettings) = existing.settings {
+            mdSettings.rootDirectoryPath = path
+            mdSettings.bookmarkData = bookmarkData
+            existing.settings = .markdown(mdSettings)
+            existing.isEnabled = true
+            await saveDestination(existing)
+            return
+        }
+
+        let newMarkdown = DestinationConfig(
+            kind: .markdown,
+            name: "Markdown",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 0,
+            settings: .markdown(
+                MarkdownDestinationSettings(
+                    rootDirectoryPath: path,
+                    bookmarkData: bookmarkData
+                )
+            )
+        )
+        await saveDestination(newMarkdown)
+    }
+
     /// 使用系统默认应用或浏览器打开回执中的外链/本地文件。
     func openReceiptURL(_ url: URL) {
         if url.isFileURL {
@@ -350,9 +404,59 @@ final class AppController {
 
     func testDestinationConnection(_ destination: DestinationConfig) async throws -> String {
         guard let adapter = adapterRegistry.makeAdapter(for: destination) else {
-            throw AdapterError.invalidConfiguration(reason: "该出口类型将于 M4 接入，暂不支持连接测试。")
+            throw AdapterError.invalidConfiguration(reason: "未找到可用的出口适配器，请检查出口配置。")
         }
         return try await adapter.testConnection()
+    }
+
+    /// 发起 X OAuth 2.0 PKCE 授权登录并将 Access/Refresh Token 加密写入 Keychain。
+    @discardableResult
+    func authorizeXDestination(_ destination: DestinationConfig) async throws -> XOAuthTokenResponse {
+        guard destination.kind == .x, case let .x(xSettings) = destination.settings else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与 X 适配器不匹配。")
+        }
+
+        await saveDestination(destination)
+
+        return try await xOAuthSessionController.authorize(
+            clientID: xSettings.clientID,
+            redirectURI: xSettings.oauthRedirectURI,
+            httpTransport: httpTransport,
+            keychain: keychainStore,
+            accessTokenKeychainKey: XOAuthPKCE.defaultAccessTokenKeychainKey,
+            refreshTokenKeychainKey: XOAuthPKCE.defaultRefreshTokenKeychainKey,
+            presentationWindow: settingsWindow
+        )
+    }
+
+    /// 清除 Keychain 中保存的 X OAuth 2.0 Access/Refresh Token。
+    func clearXCredentials(for destination: DestinationConfig) throws {
+        guard destination.kind == .x else {
+            return
+        }
+        try XOAuthPKCE.clearTokens(
+            keychain: keychainStore,
+            accessTokenKeychainKey: XOAuthPKCE.defaultAccessTokenKeychainKey,
+            refreshTokenKeychainKey: XOAuthPKCE.defaultRefreshTokenKeychainKey
+        )
+    }
+
+    /// 检查 Keychain 中是否已保存有效的 X OAuth 2.0 Access Token。
+    func hasXCredentials(for destination: DestinationConfig) -> Bool {
+        guard destination.kind == .x,
+              let token = loadKeychainSecret(forKey: XOAuthPKCE.defaultAccessTokenKeychainKey) else {
+            return false
+        }
+        return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 检查 Keychain 中是否已保存 X OAuth 2.0 Refresh Token。
+    func hasXRefreshToken(for destination: DestinationConfig) -> Bool {
+        guard destination.kind == .x,
+              let token = loadKeychainSecret(forKey: XOAuthPKCE.defaultRefreshTokenKeychainKey) else {
+            return false
+        }
+        return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     func saveKeychainSecret(_ value: String, forKey key: String) throws {
@@ -712,6 +816,10 @@ final class AppController {
             settings: loadedConfig.settings
         )
         await self.panelState.restoreDraft()
+
+        if !loadedConfig.settings.hasCompletedOnboarding {
+            openOnboardingWindow()
+        }
     }
 
     private func performInteractiveScreenshotCapture() async {
@@ -924,6 +1032,28 @@ final class AppController {
         return window
     }
 
+    private func ensureOnboardingWindow() -> NSWindow {
+        let contentView = OnboardingView(controller: self) { [weak self] in
+            self?.onboardingWindow?.orderOut(nil)
+        }
+
+        if let existing = onboardingWindow {
+            existing.contentViewController = NSHostingController(rootView: contentView)
+            existing.center()
+            return existing
+        }
+
+        let hosting = NSHostingController(rootView: contentView)
+        let window = NSWindow(contentViewController: hosting)
+        window.title = "欢迎使用 QuickRoute"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.level = .floating
+        window.center()
+        self.onboardingWindow = window
+        return window
+    }
+
     private func persistAndSyncDestinations(_ updated: [DestinationConfig]) async {
         let sanitized: [DestinationConfig]
         do {
@@ -1050,15 +1180,15 @@ final class AppController {
             DestinationConfig(
                 kind: .x,
                 name: "X",
-                isEnabled: false,
+                isEnabled: true,
                 isPublicChannel: true,
                 sortOrder: 2,
-                settings: .x(XDestinationSettings())
+                settings: .x(XDestinationSettings(mode: .webIntent))
             ),
             DestinationConfig(
                 kind: .jike,
                 name: "即刻",
-                isEnabled: false,
+                isEnabled: true,
                 isPublicChannel: true,
                 sortOrder: 3,
                 settings: .jike(JikeDestinationSettings())

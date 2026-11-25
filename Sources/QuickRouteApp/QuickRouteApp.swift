@@ -48,6 +48,10 @@ struct QuickRouteApp: App {
             }
             .keyboardShortcut(",", modifiers: .command)
 
+            Button("打开首次引导...") {
+                controller.openOnboardingWindow()
+            }
+
             Divider()
 
             Text("QuickRoute v\(QuickRouteCoreInfo.version) · 零云存储")

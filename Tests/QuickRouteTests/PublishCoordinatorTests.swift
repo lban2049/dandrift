@@ -454,6 +454,9 @@ struct PublishCoordinatorTests {
                         displayName: config.name,
                         isPublicChannel: config.isPublicChannel
                     )
+                },
+                .x: { _, _ in
+                    nil
                 }
             ]
         )
@@ -473,7 +476,7 @@ struct PublishCoordinatorTests {
             isPublicChannel: false,
             settings: .flomo(FlomoDestinationSettings())
         )
-        let unregisteredConfig = DestinationConfig(
+        let overriddenNilConfig = DestinationConfig(
             kind: .x,
             name: "X",
             isEnabled: true,
@@ -481,14 +484,14 @@ struct PublishCoordinatorTests {
             settings: .x(XDestinationSettings())
         )
 
-        let built = registry.makeAdapters(for: [flomoConfig, disabledConfig, unregisteredConfig])
+        let built = registry.makeAdapters(for: [flomoConfig, disabledConfig, overriddenNilConfig])
         #expect(built.count == 1)
         #expect(built.first?.id == flomoConfig.id)
         #expect(built.first?.displayName == "My flomo")
-        #expect(registry.makeAdapter(for: unregisteredConfig) == nil)
+        #expect(registry.makeAdapter(for: overriddenNilConfig) == nil)
     }
 
-    @Test("AdapterRegistry registers Markdown, flomo and CustomWebhook adapters by default")
+    @Test("AdapterRegistry registers all 5 DestinationKind adapters by default")
     func adapterRegistryDefaultFactories() {
         let deps = AdapterDependencies(
             keychain: InMemoryKeychainStore(),
@@ -500,11 +503,9 @@ struct PublishCoordinatorTests {
         )
         let registry = AdapterRegistry(dependencies: deps)
 
-        #expect(registry.supports(.markdown))
-        #expect(registry.supports(.flomo))
-        #expect(registry.supports(.customWebhook))
-        #expect(!registry.supports(.x))
-        #expect(!registry.supports(.jike))
+        for kind in DestinationKind.allCases {
+            #expect(registry.supports(kind))
+        }
 
         let markdownConfig = DestinationConfig(
             kind: .markdown,
@@ -522,25 +523,35 @@ struct PublishCoordinatorTests {
             sortOrder: 1,
             settings: .flomo(FlomoDestinationSettings())
         )
-        let webhookConfig = DestinationConfig(
-            kind: .customWebhook,
-            name: "CMS Draft",
-            isEnabled: true,
-            isPublicChannel: true,
-            sortOrder: 2,
-            settings: .customWebhook(CustomWebhookSettings(endpointURL: "https://api.example.com/posts"))
-        )
         let xConfig = DestinationConfig(
             kind: .x,
             name: "X",
             isEnabled: true,
             isPublicChannel: true,
+            sortOrder: 2,
+            settings: .x(XDestinationSettings(mode: .webIntent))
+        )
+        let jikeConfig = DestinationConfig(
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
             sortOrder: 3,
-            settings: .x(XDestinationSettings())
+            settings: .jike(JikeDestinationSettings())
+        )
+        let webhookConfig = DestinationConfig(
+            kind: .customWebhook,
+            name: "CMS Draft",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 4,
+            settings: .customWebhook(CustomWebhookSettings(endpointURL: "https://api.example.com/posts"))
         )
 
         let markdownAdapter = registry.makeAdapter(for: markdownConfig)
         let flomoAdapter = registry.makeAdapter(for: flomoConfig)
+        let xAdapter = registry.makeAdapter(for: xConfig)
+        let jikeAdapter = registry.makeAdapter(for: jikeConfig)
         let webhookAdapter = registry.makeAdapter(for: webhookConfig)
 
         #expect(markdownAdapter is MarkdownAdapter)
@@ -551,21 +562,48 @@ struct PublishCoordinatorTests {
         #expect(flomoAdapter?.id == flomoConfig.id)
         #expect(flomoAdapter?.displayName == "flomo")
 
+        #expect(xAdapter is XAdapter)
+        #expect(xAdapter?.id == xConfig.id)
+        #expect(xAdapter?.displayName == "X")
+        #expect(xAdapter?.isPublicChannel == true)
+
+        #expect(jikeAdapter is JikeAdapter)
+        #expect(jikeAdapter?.id == jikeConfig.id)
+        #expect(jikeAdapter?.displayName == "即刻")
+        #expect(jikeAdapter?.isPublicChannel == true)
+
         #expect(webhookAdapter is CustomWebhookAdapter)
         #expect(webhookAdapter?.id == webhookConfig.id)
         #expect(webhookAdapter?.displayName == "CMS Draft")
         #expect(webhookAdapter?.isPublicChannel == true)
 
-        #expect(registry.makeAdapter(for: xConfig) == nil)
+        let allBuilt = registry.makeAdapters(for: [markdownConfig, flomoConfig, xConfig, jikeConfig, webhookConfig])
+        #expect(allBuilt.count == 5)
 
-        let mismatchedConfig = DestinationConfig(
+        let mismatchedFlomo = DestinationConfig(
             kind: .flomo,
-            name: "Broken",
+            name: "Broken flomo",
             isEnabled: true,
             isPublicChannel: false,
             settings: .markdown(MarkdownDestinationSettings())
         )
-        #expect(registry.makeAdapter(for: mismatchedConfig) == nil)
+        let mismatchedX = DestinationConfig(
+            kind: .x,
+            name: "Broken X",
+            isEnabled: true,
+            isPublicChannel: true,
+            settings: .jike(JikeDestinationSettings())
+        )
+        let mismatchedJike = DestinationConfig(
+            kind: .jike,
+            name: "Broken Jike",
+            isEnabled: true,
+            isPublicChannel: true,
+            settings: .x(XDestinationSettings())
+        )
+        #expect(registry.makeAdapter(for: mismatchedFlomo) == nil)
+        #expect(registry.makeAdapter(for: mismatchedX) == nil)
+        #expect(registry.makeAdapter(for: mismatchedJike) == nil)
     }
 }
 

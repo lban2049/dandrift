@@ -21,6 +21,9 @@ public struct AdapterDependencies: Sendable {
     /// 可选外部图床上传服务。
     public let mediaHost: any MediaHosting
 
+    /// X OAuth 2.0 并发 `401` Token 刷新防重入协调器。
+    public let xTokenRefreshCoordinator: XTokenRefreshCoordinator
+
     /// 创建一个适配器依赖注入容器。
     public init(
         keychain: any KeychainStoring,
@@ -28,7 +31,8 @@ public struct AdapterDependencies: Sendable {
         clipboard: any ClipboardServicing,
         workspace: any WorkspaceOpening,
         dateProvider: any DateProviding = SystemDateProvider(),
-        mediaHost: any MediaHosting = NoopMediaHost()
+        mediaHost: any MediaHosting = NoopMediaHost(),
+        xTokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator()
     ) {
         self.keychain = keychain
         self.httpTransport = httpTransport
@@ -36,13 +40,13 @@ public struct AdapterDependencies: Sendable {
         self.workspace = workspace
         self.dateProvider = dateProvider
         self.mediaHost = mediaHost
+        self.xTokenRefreshCoordinator = xTokenRefreshCoordinator
     }
 }
 
 /// 统一管理出口适配器工厂与实例构建的注册表。
 ///
-/// M3 已接入 `MarkdownAdapter`、`FlomoAdapter` 与 `CustomWebhookAdapter`；
-/// M4 将在此继续接入 `XAdapter` 与 `JikeAdapter`。
+/// 已完整接入全部 5 个内置出口：`MarkdownAdapter`、`FlomoAdapter`、`XAdapter`、`JikeAdapter` 与 `CustomWebhookAdapter`。
 public struct AdapterRegistry: Sendable {
     /// 按配置与共享依赖构建具体适配器的工厂闭包类型。
     public typealias AdapterFactory = @Sendable (DestinationConfig, AdapterDependencies) -> (any DestinationAdapter)?
@@ -90,7 +94,7 @@ public struct AdapterRegistry: Sendable {
             .compactMap { makeAdapter(for: $0) }
     }
 
-    /// 内置出口适配器工厂映射（M3 已注册 `.markdown`、`.flomo` 与 `.customWebhook`）。
+    /// 内置出口适配器工厂映射（已注册全 5 个出口）。
     private static var defaultFactories: [DestinationKind: AdapterFactory] {
         [
             .markdown: { config, dependencies in
@@ -105,6 +109,24 @@ public struct AdapterRegistry: Sendable {
                     keychain: dependencies.keychain,
                     httpTransport: dependencies.httpTransport,
                     mediaHost: dependencies.mediaHost,
+                    dateProvider: dependencies.dateProvider
+                )
+            },
+            .x: { config, dependencies in
+                XAdapter(
+                    config: config,
+                    dependencies: dependencies,
+                    tokenRefreshCoordinator: dependencies.xTokenRefreshCoordinator
+                )
+            },
+            .jike: { config, dependencies in
+                guard config.kind == .jike, case .jike = config.settings else {
+                    return nil
+                }
+                return JikeAdapter(
+                    config: config,
+                    clipboard: dependencies.clipboard,
+                    workspace: dependencies.workspace,
                     dateProvider: dependencies.dateProvider
                 )
             },

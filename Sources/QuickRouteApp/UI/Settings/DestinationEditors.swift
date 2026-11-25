@@ -912,63 +912,444 @@ struct CustomWebhookDestinationEditor: View {
     }
 }
 
-// MARK: - Upcoming M4 Preview Card
+// MARK: - X Editor
 
-struct UpcomingM4DestinationView: View {
+struct XDestinationEditor: View {
     let destination: DestinationConfig
+    @Bindable var controller: AppController
+
+    @State private var settings: XDestinationSettings
+    @State private var hasCredentials = false
+    @State private var hasRefreshToken = false
+    @State private var statusMessage: String?
+    @State private var statusIsError = false
+    @State private var isAuthorizing = false
+    @State private var isTesting = false
+
+    init(
+        destination: DestinationConfig,
+        initialSettings: XDestinationSettings,
+        controller: AppController
+    ) {
+        self.destination = destination
+        self.controller = controller
+        _settings = State(initialValue: initialSettings)
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                Image(systemName: destination.kind == .x ? "at" : "bubble.left.and.bubble.right")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text(destination.name)
-                    .font(.system(size: 16, weight: .semibold))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                headerRow
 
-                Text("M4 阶段接入")
-                    .font(.system(size: 11, weight: .semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.16))
-                    .foregroundStyle(.secondary)
-                    .clipShape(Capsule())
+                GroupBox("发送模式") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Picker("发送模式", selection: $settings.mode) {
+                            Text("网页 Intent 零 Key 兜底").tag(XDestinationSettings.Mode.webIntent)
+                            Text("OAuth 2.0 PKCE 直发 (BYOK)").tag(XDestinationSettings.Mode.oauth2PKCE)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+
+                        Text(
+                            settings.mode == .oauth2PKCE
+                                ? "使用你自己的 X Developer App Client ID，通过系统原生 ASWebAuthenticationSession 授权并直发 X API v2（支持最多 4 张图片直传与 401 自动刷新）。"
+                                : "无需任何 API Key：提交后自动在默认浏览器打开 x.com/intent/post 并预填正文；若附带图片则自动复制首图到剪贴板。"
+                        )
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    }
+                    .padding(6)
+                }
+
+                if settings.mode == .oauth2PKCE {
+                    oauthConfigurationSection
+                    oauthCredentialsSection
+                } else {
+                    webIntentSummarySection
+                }
+
+                if let statusMessage {
+                    diagnosticBanner(message: statusMessage, isError: statusIsError)
+                }
+
+                HStack {
+                    Spacer()
+
+                    Button("保存配置") {
+                        Task {
+                            await persistConfig()
+                            statusMessage = "X 出口配置已保存"
+                            statusIsError = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        Task { await runConnectionTest() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isTesting {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(isTesting ? "测试中..." : "测试连接")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isTesting || isAuthorizing)
+                }
             }
+            .padding(16)
+        }
+        .onAppear {
+            refreshCredentialStatus()
+        }
+        .onChange(of: settings.mode) { _, _ in
+            Task { await persistConfig() }
+        }
+        .onDisappear {
+            guard controller.destinations.contains(where: { $0.id == destination.id }) else { return }
+            Task { await persistConfig() }
+        }
+    }
 
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    if destination.kind == .x {
-                        Text("X 出口将于 M4 阶段接入，支持两种分发方式：")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("• BYOK 模式：OAuth 2.0 PKCE + X API v2（支持最多 4 张图片直传与 401 自动刷新）")
+    private var headerRow: some View {
+        HStack {
+            Label(destination.name, systemImage: "at")
+                .font(.system(size: 15, weight: .semibold))
+            Spacer()
+            Text("公域社交")
+                .font(.system(size: 11))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+                .background(Color.orange.opacity(0.16))
+                .foregroundStyle(.orange)
+                .clipShape(Capsule())
+        }
+    }
+
+    private var oauthConfigurationSection: some View {
+        GroupBox("OAuth 2.0 PKCE 应用参数") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Client ID")
+                        .font(.system(size: 12))
+                        .frame(width: 84, alignment: .leading)
+                    TextField("输入 X Developer App Client ID", text: $settings.clientID)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                }
+
+                HStack {
+                    Text("Redirect URI")
+                        .font(.system(size: 12))
+                        .frame(width: 84, alignment: .leading)
+                    TextField("quickroute://oauth/x", text: $settings.oauthRedirectURI)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                    if settings.oauthRedirectURI != "quickroute://oauth/x" {
+                        Button("恢复默认") {
+                            settings.oauthRedirectURI = "quickroute://oauth/x"
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                Text("请在 X Developer Portal 将 App Type 设为 Native App，并将 Callback URI 配置为 \(settings.oauthRedirectURI.isEmpty ? "quickroute://oauth/x" : settings.oauthRedirectURI)。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(6)
+        }
+    }
+
+    private var oauthCredentialsSection: some View {
+        GroupBox("Keychain 授权状态") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(hasCredentials ? Color.green : Color.orange)
+                        .frame(width: 9, height: 9)
+
+                    Text(
+                        hasCredentials
+                            ? (hasRefreshToken ? "已授权（Access + Refresh Token 已存 Keychain）" : "已授权（Access Token 已存 Keychain）")
+                            : "未授权（需完成 OAuth 登录获取 Token）"
+                    )
+                    .font(.system(size: 12, weight: .medium))
+
+                    Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await runOAuthAuthorization() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isAuthorizing {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(isAuthorizing ? "授权中..." : (hasCredentials ? "重新授权" : "授权登录"))
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(
+                        isAuthorizing
+                            || isTesting
+                            || settings.clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+
+                    Button("清除授权", role: .destructive) {
+                        clearAuthorization()
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!hasCredentials || isAuthorizing || isTesting)
+                }
+
+                Text("权限范围：tweet.write、users.read、media.write、offline.access；Token 仅存于 macOS Keychain，绝不写入 config.json。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(6)
+        }
+    }
+
+    private var webIntentSummarySection: some View {
+        GroupBox("网页 Intent 工作流") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("• 零密钥即开即用：勾选 X 提交后，将在默认浏览器打开发帖页并带入完整正文。")
+                    .font(.system(size: 12))
+                Text("• 带图自动兜底：若包含图片附件，会自动把首图写入系统剪贴板，在网页内按 Cmd+V 即可贴图。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Text("• 状态回执诚实标识：网页 Intent 移交后回执记为「半自动移交」，不会伪装为 API 直发成功。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func refreshCredentialStatus() {
+        hasCredentials = controller.hasXCredentials(for: destination)
+        hasRefreshToken = controller.hasXRefreshToken(for: destination)
+    }
+
+    private func currentDestinationConfig() -> DestinationConfig {
+        var resolved = settings
+        if resolved.oauthRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolved.oauthRedirectURI = "quickroute://oauth/x"
+        }
+        var updated = destination
+        updated.settings = .x(resolved)
+        return updated
+    }
+
+    private func persistConfig() async {
+        await controller.saveDestination(currentDestinationConfig())
+    }
+
+    private func runOAuthAuthorization() async {
+        isAuthorizing = true
+        defer {
+            isAuthorizing = false
+            refreshCredentialStatus()
+        }
+
+        let config = currentDestinationConfig()
+        do {
+            let token = try await controller.authorizeXDestination(config)
+            let refreshHint = (token.refreshToken?.isEmpty == false) ? "（含自动续期 Refresh Token）" : ""
+            statusMessage = "X OAuth 授权成功，凭据已写入系统 Keychain\(refreshHint)"
+            statusIsError = false
+        } catch {
+            statusMessage = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    private func clearAuthorization() {
+        do {
+            try controller.clearXCredentials(for: destination)
+            refreshCredentialStatus()
+            statusMessage = "已从系统钥匙串清除 X OAuth 凭据"
+            statusIsError = false
+        } catch {
+            statusMessage = error.localizedDescription
+            statusIsError = true
+        }
+    }
+
+    private func runConnectionTest() async {
+        isTesting = true
+        defer {
+            isTesting = false
+            refreshCredentialStatus()
+        }
+
+        let config = currentDestinationConfig()
+        await controller.saveDestination(config)
+
+        do {
+            let summary = try await controller.testDestinationConnection(config)
+            statusMessage = summary
+            statusIsError = false
+        } catch {
+            statusMessage = error.localizedDescription
+            statusIsError = true
+        }
+    }
+}
+
+// MARK: - Jike Editor
+
+struct JikeDestinationEditor: View {
+    let destination: DestinationConfig
+    @Bindable var controller: AppController
+
+    @State private var settings: JikeDestinationSettings
+    @State private var statusMessage: String?
+    @State private var statusIsError = false
+    @State private var isTesting = false
+
+    init(
+        destination: DestinationConfig,
+        initialSettings: JikeDestinationSettings,
+        controller: AppController
+    ) {
+        self.destination = destination
+        self.controller = controller
+        _settings = State(initialValue: initialSettings)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Label(destination.name, systemImage: "bubble.left.and.bubble.right")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text("半自动 · 零风控")
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.16))
+                        .foregroundStyle(.orange)
+                        .clipShape(Capsule())
+                }
+
+                GroupBox("零风控半自动分发说明") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("• 不抓包、不存储网页 Cookie 或私有接口凭据，避免即刻账号风控或接口失效。")
+                            .font(.system(size: 12))
+                        Text("• 提交后按策略把正文或首图写入剪贴板，并自动跳转 https://web.okjike.com 供粘贴发布。")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
-                        Text("• 零 Key 兜底：网页 Intent 一键预填跳转，配合实时 280 权重字数校验")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("即刻出口将于 M4 阶段接入，提供半自动分发工作流：")
-                            .font(.system(size: 13, weight: .medium))
-                        Text("• 按策略自动写入剪贴板（优先文本或优先首图）并打开即刻网页版")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                        Text("• 回执明确标识为「半自动移交」，配合公域渠道防误发保护")
+                        Text("• 回执严格记录为「半自动移交」，并受公域防误发重置保护。")
                             .font(.system(size: 12))
                             .foregroundStyle(.secondary)
                     }
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                GroupBox("剪贴板与浏览器行为") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Toggle("自动打开浏览器（https://web.okjike.com）", isOn: $settings.autoOpenBrowser)
+                            .font(.system(size: 12))
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("带图时剪贴板写入策略")
+                                .font(.system(size: 12, weight: .medium))
+
+                            Picker("带图剪贴板策略", selection: $settings.imageClipboardStrategy) {
+                                Text("优先复制文字").tag(JikeDestinationSettings.ImageClipboardStrategy.preferText)
+                                Text("优先复制首图").tag(JikeDestinationSettings.ImageClipboardStrategy.preferFirstImage)
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+
+                            Text(
+                                settings.imageClipboardStrategy == .preferText
+                                    ? "图文同时存在时优先复制完整文案到剪贴板，图片可在网页中手动拖入或粘贴。"
+                                    : "图文同时存在时优先复制第一张图片到剪贴板（纯图片无文字时始终复制首图）。"
+                            )
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(6)
+                }
+
+                if let statusMessage {
+                    diagnosticBanner(message: statusMessage, isError: statusIsError)
+                }
+
+                HStack {
+                    Spacer()
+
+                    Button("保存配置") {
+                        Task {
+                            await persistConfig()
+                            statusMessage = "即刻出口配置已保存"
+                            statusIsError = false
+                        }
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        Task { await runConnectionTest() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if isTesting {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(isTesting ? "检查中..." : "测试连接")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isTesting)
+                }
             }
-
-            Text("当前 M3 已完整支持「本地 Markdown」「flomo」与「自定义 HTTP / Webhook」真实路由与队列重试。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-
-            Spacer()
+            .padding(16)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onChange(of: settings.autoOpenBrowser) { _, _ in
+            Task { await persistConfig() }
+        }
+        .onChange(of: settings.imageClipboardStrategy) { _, _ in
+            Task { await persistConfig() }
+        }
+        .onDisappear {
+            guard controller.destinations.contains(where: { $0.id == destination.id }) else { return }
+            Task { await persistConfig() }
+        }
+    }
+
+    private func currentDestinationConfig() -> DestinationConfig {
+        var updated = destination
+        updated.settings = .jike(settings)
+        return updated
+    }
+
+    private func persistConfig() async {
+        await controller.saveDestination(currentDestinationConfig())
+    }
+
+    private func runConnectionTest() async {
+        isTesting = true
+        defer { isTesting = false }
+
+        let config = currentDestinationConfig()
+        await controller.saveDestination(config)
+
+        do {
+            let summary = try await controller.testDestinationConnection(config)
+            statusMessage = summary
+            statusIsError = false
+        } catch {
+            statusMessage = error.localizedDescription
+            statusIsError = true
+        }
     }
 }
 
