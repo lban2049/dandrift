@@ -74,7 +74,7 @@ struct MenuBarPopoverView: View {
                     }
                 }
 
-                Text("蒲絮 · 零云存储路由")
+                Text("一念吹起，多处落根")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
