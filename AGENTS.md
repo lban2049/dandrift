@@ -87,3 +87,42 @@
 - **硬性规则**：
   - 开发验证阶段仅在 `./build/Dandrift-Dev.app` 中测试，**绝不直接修改或覆盖 `/Applications/Dandrift.app`**。
   - 仅在开发验证与 `./scripts/run-tests.sh` 全部通过且获得用户确认后，方可执行 `./scripts/install-app.sh --launch` 将稳定版发布至 `/Applications/Dandrift.app`。
+
+## 7. 任务看板与需求建卡规范（`vboard`）
+
+本项目已绑定本地异步任务看板（项目标识：`quick-route`，对应看板空间「Dandrift」），并已接入 T3 多项目定时自动巡检派发。在需求讨论、体验复盘或缺陷梳理过程中，当用户要求把结论记录为任务卡时，**通过本机 `vboard` CLI 按以下规范直接建卡**（严禁将任何看板 Token 或私密地址写入代码仓库）：
+
+### 建卡命令与默认落列
+```bash
+vboard add quick-route \
+  --title "<动词开头的简明标题，30字内>" \
+  --desc "<按下方模板整理的结构化描述>" \
+  --column draft \
+  [--size S|M|L]
+```
+- 多行长描述优先用 `--desc-file <path>` 传入，避免 Shell 转义问题；建卡后务必向用户汇报返回的 `taskId`、落列、档位与卡片链接。
+- **默认落入 `draft`（草稿箱）**，不触发后台自动执行；**仅当用户明确要求“直接进 Ready / 立刻排队执行”时**才传 `--column ready`。
+- 后台定时任务每 5 分钟巡检 `Ready` 列，按顺序在独立 Git Worktree 串行消费；整批清空后自动合并回 `main` 并执行 `bash scripts/install-app.sh --launch` 更新 `/Applications/Dandrift.app`。
+
+### 复杂度档位（`--size`，可选）
+未传 `--size` 时，批次主控会在领取后自动推测并在验收不通过时自动升档；复杂度明确时建议直接附带：
+- **`S`（简单微调 → `DeepSeek V4.1 Flash`）**：文案/排版微调、单配置项、明显单点小修（预估 ≤ 2 文件，不涉核心状态机或文档架构变更）。
+- **`M`（标准任务 → `Gemini 4 Hydrogen`）**：常规 Bug 修复、单模块新功能、菜单栏/悬浮窗/设置页交互调整、需补齐单元测试（约 3~6 文件）。
+- **`L`（复杂核心 → `Gemini 4 Hydrogen`）**：跨模块/并发调度/Keychain 安全边界/新出口 Adapter/架构重构或需同步更新 `docs/01`–`05` 规格文档的复杂任务。
+
+### 任务卡描述标准模板（确保异步 Agent 无需追问即可闭环）
+```markdown
+## 背景与目标
+- 当前体验痛点 / 需求背景与期望结果
+
+## 改动范围与设计要点
+- 涉及模块（`QuickRouteCore` / `QuickRouteCapture` / `QuickRouteAdapters` / `QuickRouteApp`）与关键交互细节
+- 需同步更新的文档（`docs/01`–`05` / `README.md` / `CHANGELOG.md`）
+
+## 约束与边界
+- 需遵守 Doc-First & Test-First、隐私脱敏与 Keychain 隔离边界及明确不做的范围
+
+## 验收标准（AC）
+- [ ] `./scripts/run-tests.sh` 零架构违规、零警告、全量单元测试通过
+- [ ] 开发版 `./build/Dandrift-Dev.app` 可复现的桌面验证步骤
+```
