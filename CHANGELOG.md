@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 扩展 X 出口支持 **Typefully API v2** 与 **Buffer GraphQL API** 两种免 X Developer API 的发布模式：
+  - `XDestinationSettings` 新增 `.typefullyAPI`、`.bufferAPI` 模式及对应发布策略（立即发布/队列/草稿或下一条），自定义 `init(from:)` 保证旧版配置无损向后兼容，API Key 严格经 macOS Keychain 隔离存储。
+  - `XAdapter` 完整接入 Typefully API v2（`GET /v2/social-sets` 连接校验、预签名 S3 无鉴权头 `PUT` 最多 4 张图片上传、`POST /drafts` 发布与链接回执）与 Buffer GraphQL API（组织与通道连通性校验、`createPost` mutation、`MediaHosting` 图床转链及无图床 `.warning` 降级），并在 `AdapterRegistry` 注入共享 `MediaHosting` 依赖。
+  - 设置页 `XDestinationEditor` 新增 4 模式切换与 Typefully / Buffer 专属 Keychain 秘钥输入框、ID 配置、发布方式选择及连接测试。
+  - 补充 `TC-X-08`..`TC-X-14` 文档规格与全量隔离单元测试。
 - 初始化开源仓库结构与 MIT 协议、贡献指南、安全策略。
 - 新增 `AGENTS.md`，确立文档优先、测试优先、原生工程标准与脱敏提交规范。
 - 迁移并完善 `docs/01` 至 `docs/04` 需求、UI、交互与技术架构设计文档。

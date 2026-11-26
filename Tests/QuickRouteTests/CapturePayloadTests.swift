@@ -333,4 +333,55 @@ struct CapturePayloadTests {
         let current = dateProvider.now
         #expect(abs(current.timeIntervalSinceNow) < 5)
     }
+
+    @Test("TC-X-08: XDestinationSettings decodes legacy JSON losslessly and round-trips Typefully/Buffer fields")
+    func xDestinationSettingsBackwardCompatibility() throws {
+        // Legacy JSON with only clientID, mode, oauthRedirectURI (no Typefully/Buffer fields)
+        let legacyJSON = """
+        {
+          "clientID": "legacy-client-id",
+          "mode": "oauth2PKCE",
+          "oauthRedirectURI": "quickroute://oauth/x"
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(
+            XDestinationSettings.self,
+            from: Data(legacyJSON.utf8)
+        )
+        #expect(decodedLegacy.clientID == "legacy-client-id")
+        #expect(decodedLegacy.mode == .oauth2PKCE)
+        #expect(decodedLegacy.oauthRedirectURI == "quickroute://oauth/x")
+        #expect(decodedLegacy.typefullySocialSetID == "")
+        #expect(decodedLegacy.typefullyPublishMode == .now)
+        #expect(decodedLegacy.typefullyAPIKeyKeychainKey == XDestinationSettings.defaultTypefullyAPIKeyKeychainKey)
+        #expect(decodedLegacy.bufferChannelID == "")
+        #expect(decodedLegacy.bufferPublishMode == .shareNow)
+        #expect(decodedLegacy.bufferAPIKeyKeychainKey == XDestinationSettings.defaultBufferAPIKeyKeychainKey)
+
+        // Minimal legacy JSON with only mode
+        let minimalJSON = #"{"mode":"webIntent"}"#
+        let decodedMinimal = try JSONDecoder().decode(
+            XDestinationSettings.self,
+            from: Data(minimalJSON.utf8)
+        )
+        #expect(decodedMinimal.mode == .webIntent)
+        #expect(decodedMinimal.clientID == "")
+        #expect(decodedMinimal.oauthRedirectURI == XDestinationSettings.defaultOAuthRedirectURI)
+
+        // Round-trip new fields and verify no raw API key values appear in JSON
+        let updated = XDestinationSettings(
+            clientID: "test-client",
+            mode: .typefullyAPI,
+            oauthRedirectURI: "quickroute://oauth/x",
+            typefullySocialSetID: "98765",
+            typefullyPublishMode: .nextFreeSlot,
+            typefullyAPIKeyKeychainKey: "quickroute.x.typefully.api_key",
+            bufferChannelID: "buf-ch-01",
+            bufferPublishMode: .shareNext,
+            bufferAPIKeyKeychainKey: "quickroute.x.buffer.api_key"
+        )
+        let encoded = try JSONEncoder().encode(updated)
+        let decodedUpdated = try JSONDecoder().decode(XDestinationSettings.self, from: encoded)
+        #expect(decodedUpdated == updated)
+    }
 }

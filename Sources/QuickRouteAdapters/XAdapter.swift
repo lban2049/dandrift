@@ -410,16 +410,28 @@ public actor XTokenRefreshCoordinator {
     }
 }
 
-/// X 平台分发适配器，支持 BYOK（OAuth 2.0 PKCE + X API v2）与零 Key 网页 Intent 兜底两种模式。
+/// X 平台分发适配器，支持 BYOK（OAuth 2.0 PKCE + X API v2）、Typefully API v2、Buffer GraphQL API 与网页 Intent 兜底。
 public struct XAdapter: DestinationAdapter, Sendable {
     private static let usersMeURL = URL(string: "https://api.x.com/2/users/me")!
     private static let mediaUploadURL = URL(string: "https://api.x.com/2/media/upload")!
     private static let tweetsURL = URL(string: "https://api.x.com/2/tweets")!
+    private static let typefullyAPIBaseURL = URL(string: "https://api.typefully.com/v2")!
+    private static let bufferGraphQLURL = URL(string: "https://api.buffer.com")!
     private static let webIntentBaseURL = "https://x.com/intent/post"
     private static let maxImagesPerTweet = 4
 
     private enum ResolvedMode: Sendable {
         case oauth2PKCE(clientID: String, redirectURI: String, accessToken: String)
+        case typefullyAPI(
+            socialSetID: String,
+            publishMode: XDestinationSettings.TypefullyPublishMode,
+            apiKey: String
+        )
+        case bufferAPI(
+            channelID: String,
+            publishMode: XDestinationSettings.BufferPublishMode,
+            apiKey: String
+        )
         case webIntent
     }
 
@@ -454,6 +466,190 @@ public struct XAdapter: DestinationAdapter, Sendable {
         let data: UserData?
     }
 
+    // MARK: - Typefully v2 Models
+
+    private struct TypefullySocialSetsResponse: Decodable, Sendable {
+        struct SocialSet: Decodable, Sendable {
+            let id: String
+            let username: String?
+            let name: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, username, name
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                if let strID = try? container.decode(String.self, forKey: .id) {
+                    self.id = strID
+                } else if let intID = try? container.decode(Int64.self, forKey: .id) {
+                    self.id = String(intID)
+                } else if let uintID = try? container.decode(UInt64.self, forKey: .id) {
+                    self.id = String(uintID)
+                } else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .id,
+                        in: container,
+                        debugDescription: "SocialSet id 必须是字符串或整数"
+                    )
+                }
+                self.username = try container.decodeIfPresent(String.self, forKey: .username)
+                self.name = try container.decodeIfPresent(String.self, forKey: .name)
+            }
+        }
+
+        let results: [SocialSet]?
+        let next: String?
+    }
+
+    private struct TypefullyMediaUploadInitRequest: Encodable, Sendable {
+        let fileName: String
+
+        private enum CodingKeys: String, CodingKey {
+            case fileName = "file_name"
+        }
+    }
+
+    private struct TypefullyMediaUploadInitResponse: Decodable, Sendable {
+        let mediaID: String
+        let uploadURL: String
+
+        private enum CodingKeys: String, CodingKey {
+            case mediaID = "media_id"
+            case uploadURL = "upload_url"
+        }
+    }
+
+    private struct TypefullyDraftCreateRequest: Encodable, Sendable {
+        struct Platforms: Encodable, Sendable {
+            struct XPlatform: Encodable, Sendable {
+                struct Post: Encodable, Sendable {
+                    let text: String
+                    let mediaIDs: [String]?
+
+                    private enum CodingKeys: String, CodingKey {
+                        case text
+                        case mediaIDs = "media_ids"
+                    }
+                }
+
+                let enabled: Bool
+                let posts: [Post]
+            }
+
+            let x: XPlatform
+        }
+
+        let platforms: Platforms
+        let publishAt: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case platforms
+            case publishAt = "publish_at"
+        }
+    }
+
+    private struct TypefullyDraftCreateResponse: Decodable, Sendable {
+        let id: String?
+        let shareURL: String?
+        let privateURL: String?
+        let xPublishedURL: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case id
+            case shareURL = "share_url"
+            case privateURL = "private_url"
+            case xPublishedURL = "x_published_url"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if let strID = try? container.decodeIfPresent(String.self, forKey: .id) {
+                self.id = strID
+            } else if let intID = try? container.decodeIfPresent(Int64.self, forKey: .id) {
+                self.id = String(intID)
+            } else {
+                self.id = nil
+            }
+            self.shareURL = try container.decodeIfPresent(String.self, forKey: .shareURL)
+            self.privateURL = try container.decodeIfPresent(String.self, forKey: .privateURL)
+            self.xPublishedURL = try container.decodeIfPresent(String.self, forKey: .xPublishedURL)
+        }
+    }
+
+    // MARK: - Buffer GraphQL Models
+
+    private struct BufferGraphQLErrorItem: Decodable, Sendable {
+        struct Extensions: Decodable, Sendable {
+            let code: String?
+        }
+
+        let message: String?
+        let extensions: Extensions?
+    }
+
+    private struct BufferChannel: Decodable, Sendable {
+        let id: String
+        let name: String?
+        let displayName: String?
+        let service: String?
+    }
+
+    private struct BufferOrganizationsResponse: Decodable, Sendable {
+        struct DataPayload: Decodable, Sendable {
+            struct Account: Decodable, Sendable {
+                struct Organization: Decodable, Sendable {
+                    let id: String
+                    let name: String?
+                    let channels: [BufferChannel]?
+                }
+
+                let id: String?
+                let organizations: [Organization]?
+            }
+
+            let account: Account?
+        }
+
+        let data: DataPayload?
+        let errors: [BufferGraphQLErrorItem]?
+    }
+
+    private struct BufferChannelsResponse: Decodable, Sendable {
+        struct DataPayload: Decodable, Sendable {
+            let channels: [BufferChannel]?
+        }
+
+        let data: DataPayload?
+        let errors: [BufferGraphQLErrorItem]?
+    }
+
+    private struct BufferCreatePostResponse: Decodable, Sendable {
+        struct DataPayload: Decodable, Sendable {
+            struct CreatePostPayload: Decodable, Sendable {
+                struct Post: Decodable, Sendable {
+                    let id: String
+                    let status: String?
+                }
+
+                let typename: String?
+                let post: Post?
+                let message: String?
+
+                private enum CodingKeys: String, CodingKey {
+                    case typename = "__typename"
+                    case post
+                    case message
+                }
+            }
+
+            let createPost: CreatePostPayload?
+        }
+
+        let data: DataPayload?
+        let errors: [BufferGraphQLErrorItem]?
+    }
+
     /// 对应 `DestinationConfig` 实例。
     public let config: DestinationConfig
 
@@ -461,6 +657,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
     private let httpTransport: any HTTPTransport
     private let clipboard: any ClipboardServicing
     private let workspace: any WorkspaceOpening
+    private let mediaHost: any MediaHosting
     private let dateProvider: any DateProviding
     private let tokenRefreshCoordinator: XTokenRefreshCoordinator
     private let accessTokenKeychainKey: String
@@ -486,12 +683,17 @@ public struct XAdapter: DestinationAdapter, Sendable {
         config.isPublicChannel
     }
 
-    /// 当前配置是否支持图片附件（BYOK 支持最多 4 张直传，网页 Intent 支持首图写入剪贴板）。
+    /// 当前配置是否支持图片附件（OAuth/Typefully 支持最多 4 张直传，Buffer 需 `MediaHosting` 就绪，网页 Intent 支持首图写入剪贴板）。
     public var supportsImages: Bool {
-        guard config.kind == .x, case .x = config.settings else {
+        guard config.kind == .x, case let .x(settings) = config.settings else {
             return false
         }
-        return true
+        switch settings.mode {
+        case .oauth2PKCE, .typefullyAPI, .webIntent:
+            return true
+        case .bufferAPI:
+            return mediaHost.isConfigured
+        }
     }
 
     /// 创建一个 X 出口适配器实例。
@@ -501,6 +703,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
     ///   - httpTransport: HTTP 请求传输层。
     ///   - clipboard: 剪贴板写入服务（网页 Intent 兜底时写入首图）。
     ///   - workspace: 外部浏览器打开服务（网页 Intent 兜底）。
+    ///   - mediaHost: 可选外部图床上传服务（Buffer 带图发送时使用），默认注入 `NoopMediaHost`。
     ///   - dateProvider: 时间提供者，默认注入 `SystemDateProvider`。
     ///   - tokenRefreshCoordinator: 并发 401 刷新防重入协调器。
     ///   - accessTokenKeychainKey: Access Token 在 Keychain 中的键名。
@@ -511,6 +714,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         httpTransport: any HTTPTransport,
         clipboard: any ClipboardServicing,
         workspace: any WorkspaceOpening,
+        mediaHost: any MediaHosting = NoopMediaHost(),
         dateProvider: any DateProviding = SystemDateProvider(),
         tokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator(),
         accessTokenKeychainKey: String = XOAuthPKCE.defaultAccessTokenKeychainKey,
@@ -521,6 +725,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         self.httpTransport = httpTransport
         self.clipboard = clipboard
         self.workspace = workspace
+        self.mediaHost = mediaHost
         self.dateProvider = dateProvider
         self.tokenRefreshCoordinator = tokenRefreshCoordinator
         self.accessTokenKeychainKey = accessTokenKeychainKey
@@ -542,12 +747,13 @@ public struct XAdapter: DestinationAdapter, Sendable {
             httpTransport: dependencies.httpTransport,
             clipboard: dependencies.clipboard,
             workspace: dependencies.workspace,
+            mediaHost: dependencies.mediaHost,
             dateProvider: dependencies.dateProvider,
             tokenRefreshCoordinator: tokenRefreshCoordinator
         )
     }
 
-    /// 校验当前 X 模式与 OAuth 凭据完整性；`.webIntent` 模式无需密钥即可通过。
+    /// 校验当前 X 模式与凭据完整性；`.webIntent` 模式无需密钥即可通过。
     public func validateConfiguration() throws {
         _ = try resolveConfiguration()
     }
@@ -575,10 +781,14 @@ public struct XAdapter: DestinationAdapter, Sendable {
                 return "X OAuth 连接成功（@\(username)）。"
             }
             return "X OAuth 连接成功。"
+        case let .typefullyAPI(socialSetID, _, apiKey):
+            return try await testTypefullyConnection(socialSetID: socialSetID, apiKey: apiKey)
+        case let .bufferAPI(channelID, _, apiKey):
+            return try await testBufferConnection(channelID: channelID, apiKey: apiKey)
         }
     }
 
-    /// 将捕捉载荷发送到 X（BYOK 直发或网页 Intent 兜底）并返回回执。
+    /// 将捕捉载荷发送到 X（BYOK / Typefully / Buffer / 网页 Intent 兜底）并返回回执。
     public func send(payload: CapturePayload) async throws -> PublishReceipt {
         guard payload.hasContent else {
             throw AdapterError.emptyPayload
@@ -590,6 +800,20 @@ public struct XAdapter: DestinationAdapter, Sendable {
                 payload: payload,
                 clientID: clientID,
                 initialToken: accessToken
+            )
+        case let .typefullyAPI(socialSetID, publishMode, apiKey):
+            return try await sendViaTypefully(
+                payload: payload,
+                socialSetID: socialSetID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+        case let .bufferAPI(channelID, publishMode, apiKey):
+            return try await sendViaBuffer(
+                payload: payload,
+                channelID: channelID,
+                publishMode: publishMode,
+                apiKey: apiKey
             )
         case .webIntent:
             return try sendViaWebIntent(payload: payload)
@@ -624,6 +848,50 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
 
             return .oauth2PKCE(clientID: clientID, redirectURI: redirectURI, accessToken: storedToken)
+        case .typefullyAPI:
+            let socialSetID = settings.typefullySocialSetID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !socialSetID.isEmpty else {
+                throw AdapterError.invalidConfiguration(reason: "Typefully Social Set ID 不能为空。")
+            }
+
+            let keychainKey = settings.typefullyAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keychainKey.isEmpty else {
+                throw AdapterError.invalidConfiguration(reason: "Typefully API Key Keychain 键名不能为空。")
+            }
+
+            let apiKey = try keychain.get(forKey: keychainKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !apiKey.isEmpty else {
+                throw AdapterError.missingCredential(key: keychainKey)
+            }
+
+            return .typefullyAPI(
+                socialSetID: socialSetID,
+                publishMode: settings.typefullyPublishMode,
+                apiKey: apiKey
+            )
+        case .bufferAPI:
+            let channelID = settings.bufferChannelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !channelID.isEmpty else {
+                throw AdapterError.invalidConfiguration(reason: "Buffer Channel ID 不能为空。")
+            }
+
+            let keychainKey = settings.bufferAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !keychainKey.isEmpty else {
+                throw AdapterError.invalidConfiguration(reason: "Buffer API Key Keychain 键名不能为空。")
+            }
+
+            let apiKey = try keychain.get(forKey: keychainKey)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !apiKey.isEmpty else {
+                throw AdapterError.missingCredential(key: keychainKey)
+            }
+
+            return .bufferAPI(
+                channelID: channelID,
+                publishMode: settings.bufferPublishMode,
+                apiKey: apiKey
+            )
         }
     }
 
@@ -849,6 +1117,580 @@ public struct XAdapter: DestinationAdapter, Sendable {
         if response.statusCode == 429 {
             let retryAfter = Self.parseRetryAfterSeconds(from: response.headers)
             let message = detail.isEmpty ? "触发 X API 速率限制。" : detail
+            throw AdapterError.rateLimited(retryAfterSeconds: retryAfter, message: message)
+        }
+
+        throw AdapterError.serverError(statusCode: response.statusCode, bodySnippet: detail)
+    }
+
+    // MARK: - Mode C: Typefully API v2
+
+    private func testTypefullyConnection(socialSetID: String, apiKey: String) async throws -> String {
+        let url = Self.typefullyAPIBaseURL.appendingPathComponent("social-sets")
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
+        try validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+
+        guard let decoded = try? JSONDecoder().decode(TypefullySocialSetsResponse.self, from: response.body) else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "Typefully Social Sets 响应解析失败。" : snippet
+            )
+        }
+
+        let results = decoded.results ?? []
+        if let matched = results.first(where: { $0.id == socialSetID }) {
+            let handle = matched.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let displayName = matched.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let label: String
+            if !handle.isEmpty && !displayName.isEmpty {
+                label = "\(displayName) (@\(handle))"
+            } else if !handle.isEmpty {
+                label = "@\(handle)"
+            } else if !displayName.isEmpty {
+                label = displayName
+            } else {
+                label = "ID \(socialSetID)"
+            }
+            return "Typefully 连接成功（Social Set: \(label)）。"
+        }
+
+        if decoded.next == nil {
+            throw AdapterError.invalidConfiguration(
+                reason: "未在当前 Typefully 账号下找到 Social Set ID：\(socialSetID)，请检查 ID 是否正确。"
+            )
+        }
+
+        return "Typefully 凭据有效（首页未匹配到 Social Set \(socialSetID)，建议核对 ID）。"
+    }
+
+    private func sendViaTypefully(
+        payload: CapturePayload,
+        socialSetID: String,
+        publishMode: XDestinationSettings.TypefullyPublishMode,
+        apiKey: String
+    ) async throws -> PublishReceipt {
+        if payload.images.count > Self.maxImagesPerTweet {
+            throw AdapterError.mediaUploadFailed(
+                reason: "X 单条推文最多支持 \(Self.maxImagesPerTweet) 张图片（当前 \(payload.images.count) 张）。"
+            )
+        }
+
+        var mediaIDs: [String] = []
+        if !payload.images.isEmpty {
+            mediaIDs.reserveCapacity(payload.images.count)
+            for (index, image) in payload.images.enumerated() {
+                let mediaID = try await uploadTypefullyMedia(
+                    image,
+                    index: index,
+                    socialSetID: socialSetID,
+                    apiKey: apiKey
+                )
+                mediaIDs.append(mediaID)
+            }
+        }
+
+        let draftURL = try typefullySocialSetURL(socialSetID: socialSetID, trailingPathComponents: ["drafts"])
+        var request = URLRequest(url: draftURL)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let publishAtValue: String? = switch publishMode {
+        case .now:
+            "now"
+        case .nextFreeSlot:
+            "next-free-slot"
+        case .draft:
+            nil
+        }
+
+        let body = TypefullyDraftCreateRequest(
+            platforms: .init(
+                x: .init(
+                    enabled: true,
+                    posts: [
+                        .init(
+                            text: payload.text,
+                            mediaIDs: mediaIDs.isEmpty ? nil : mediaIDs
+                        )
+                    ]
+                )
+            ),
+            publishAt: publishAtValue
+        )
+
+        do {
+            request.httpBody = try JSONEncoder().encode(body)
+        } catch {
+            throw AdapterError.encodingError(reason: "Typefully 发帖请求 JSON 编码失败：\(error.localizedDescription)")
+        }
+
+        let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
+        try validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+
+        guard let decoded = try? JSONDecoder().decode(TypefullyDraftCreateResponse.self, from: response.body),
+              decoded.id != nil || decoded.xPublishedURL != nil || decoded.shareURL != nil || decoded.privateURL != nil
+        else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "Typefully 发帖响应格式无效。" : snippet
+            )
+        }
+
+        let remoteURL = [decoded.xPublishedURL, decoded.shareURL, decoded.privateURL]
+            .compactMap { candidate -> URL? in
+                guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty
+                else {
+                    return nil
+                }
+                return URL(string: trimmed)
+            }
+            .first
+
+        return PublishReceipt(
+            destinationID: id,
+            status: .published(remoteURL: remoteURL),
+            finishedAt: dateProvider.now
+        )
+    }
+
+    private func uploadTypefullyMedia(
+        _ image: AttachmentImage,
+        index: Int,
+        socialSetID: String,
+        apiKey: String
+    ) async throws -> String {
+        let fileData: Data
+        do {
+            fileData = try Data(contentsOf: image.localURL)
+        } catch {
+            throw AdapterError.mediaUploadFailed(
+                reason: "无法读取图片文件 '\(image.localURL.lastPathComponent)'：\(error.localizedDescription)"
+            )
+        }
+
+        let initURL = try typefullySocialSetURL(
+            socialSetID: socialSetID,
+            trailingPathComponents: ["media", "upload"]
+        )
+        var initRequest = URLRequest(url: initURL)
+        initRequest.httpMethod = "POST"
+        initRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        initRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        initRequest.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        let safeFileName = Self.typefullySafeFileName(for: image.localURL, index: index, mimeType: image.mimeType)
+        do {
+            initRequest.httpBody = try JSONEncoder().encode(TypefullyMediaUploadInitRequest(fileName: safeFileName))
+        } catch {
+            throw AdapterError.encodingError(reason: "Typefully 媒体上传初始化编码失败：\(error.localizedDescription)")
+        }
+
+        let initResponse = try await sendTypefullyMediaStep(initRequest, apiKey: apiKey)
+        if initResponse.statusCode == 401 || initResponse.statusCode == 403 {
+            let detail = XHTTPHelpers.extractErrorDetail(from: initResponse.body, secretsToRedact: [apiKey])
+            throw AdapterError.unauthorized(
+                message: detail.isEmpty ? "Typefully API Key 无效或权限不足。" : detail
+            )
+        }
+        guard (200...299).contains(initResponse.statusCode) else {
+            let detail = XHTTPHelpers.extractErrorDetail(from: initResponse.body, secretsToRedact: [apiKey])
+            throw AdapterError.mediaUploadFailed(
+                reason: detail.isEmpty ? "Typefully 初始化媒体上传失败（HTTP \(initResponse.statusCode)）。" : detail
+            )
+        }
+
+        guard let initPayload = try? JSONDecoder().decode(TypefullyMediaUploadInitResponse.self, from: initResponse.body),
+              !initPayload.mediaID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let presignedURL = URL(string: initPayload.uploadURL.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = presignedURL.scheme?.lowercased(),
+              scheme == "https" || scheme == "http"
+        else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(initResponse.body, secretsToRedact: [apiKey])
+            throw AdapterError.mediaUploadFailed(
+                reason: snippet.isEmpty ? "Typefully 媒体上传响应缺少 media_id 或 upload_url。" : snippet
+            )
+        }
+
+        // Pre-signed S3 PUT must NOT include Authorization or extra Content-Type headers.
+        var putRequest = URLRequest(url: presignedURL)
+        putRequest.httpMethod = "PUT"
+        putRequest.httpBody = fileData
+
+        let putResponse = try await sendTypefullyMediaStep(putRequest, apiKey: apiKey)
+        guard (200...299).contains(putResponse.statusCode) else {
+            let detail = XHTTPHelpers.extractErrorDetail(from: putResponse.body, secretsToRedact: [apiKey])
+            throw AdapterError.mediaUploadFailed(
+                reason: detail.isEmpty ? "Typefully 图片文件 PUT 上传失败（HTTP \(putResponse.statusCode)）。" : detail
+            )
+        }
+
+        return initPayload.mediaID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func sendTypefullyMediaStep(_ request: URLRequest, apiKey: String) async throws -> HTTPResponseData {
+        do {
+            return try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as AdapterError {
+            if case .unauthorized = error {
+                throw error
+            }
+            if case .mediaUploadFailed = error {
+                throw error
+            }
+            if case .networkTimeout = error {
+                throw error
+            }
+            throw AdapterError.mediaUploadFailed(
+                reason: XHTTPHelpers.sanitize(error.errorDescription ?? error.localizedDescription, secretsToRedact: [apiKey])
+            )
+        } catch {
+            throw AdapterError.mediaUploadFailed(
+                reason: XHTTPHelpers.sanitize(error.localizedDescription, secretsToRedact: [apiKey])
+            )
+        }
+    }
+
+    private func typefullySocialSetURL(socialSetID: String, trailingPathComponents: [String]) throws -> URL {
+        let trimmed = socialSetID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encodedID = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
+        else {
+            throw AdapterError.invalidConfiguration(reason: "Typefully Social Set ID 无效。")
+        }
+        var url = Self.typefullyAPIBaseURL
+            .appendingPathComponent("social-sets")
+            .appendingPathComponent(encodedID)
+        for component in trailingPathComponents {
+            url = url.appendingPathComponent(component)
+        }
+        return url
+    }
+
+    private static func typefullySafeFileName(for fileURL: URL, index: Int, mimeType: String) -> String {
+        let ext = fileURL.pathExtension.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let resolvedExt: String
+        if ext.range(of: "^[a-z0-9]{2,5}$", options: .regularExpression) != nil {
+            resolvedExt = ext
+        } else if mimeType.lowercased().contains("jpeg") || mimeType.lowercased().contains("jpg") {
+            resolvedExt = "jpg"
+        } else if mimeType.lowercased().contains("webp") {
+            resolvedExt = "webp"
+        } else if mimeType.lowercased().contains("gif") {
+            resolvedExt = "gif"
+        } else {
+            resolvedExt = "png"
+        }
+
+        let base = fileURL.deletingPathExtension().lastPathComponent
+        let asciiBase = base.map { ch -> Character in
+            if ch.isASCII && (ch.isLetter || ch.isNumber || ch == "_" || ch == "-") {
+                return ch
+            }
+            return "-"
+        }
+        let cleaned = String(asciiBase)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let finalBase = cleaned.isEmpty ? "image-\(index + 1)" : cleaned
+        return "\(finalBase).\(resolvedExt)"
+    }
+
+    // MARK: - Mode D: Buffer GraphQL API
+
+    private func testBufferConnection(channelID: String, apiKey: String) async throws -> String {
+        let orgsQuery = """
+        query QuickRouteBufferOrganizations {
+          account {
+            id
+            organizations {
+              id
+              name
+            }
+          }
+        }
+        """
+        let orgResponse = try await sendBufferGraphQL(
+            query: orgsQuery,
+            variables: nil,
+            apiKey: apiKey
+        )
+
+        guard let decodedOrgs = try? JSONDecoder().decode(BufferOrganizationsResponse.self, from: orgResponse.body) else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(orgResponse.body, secretsToRedact: [apiKey])
+            throw AdapterError.serverError(
+                statusCode: orgResponse.statusCode,
+                bodySnippet: snippet.isEmpty ? "Buffer 组织列表响应解析失败。" : snippet
+            )
+        }
+        if let errors = decodedOrgs.errors, !errors.isEmpty {
+            throw mapBufferGraphQLErrors(errors, statusCode: orgResponse.statusCode, apiKey: apiKey)
+        }
+
+        let organizations = decodedOrgs.data?.account?.organizations ?? []
+        var allChannels: [BufferChannel] = []
+        for org in organizations {
+            if let inlineChannels = org.channels {
+                allChannels.append(contentsOf: inlineChannels)
+                continue
+            }
+            let channelsQuery = """
+            query QuickRouteBufferChannels($organizationId: OrganizationId!) {
+              channels(input: { organizationId: $organizationId }) {
+                id
+                name
+                displayName
+                service
+              }
+            }
+            """
+            let chResponse = try await sendBufferGraphQL(
+                query: channelsQuery,
+                variables: ["organizationId": org.id],
+                apiKey: apiKey
+            )
+            guard let decodedChannels = try? JSONDecoder().decode(BufferChannelsResponse.self, from: chResponse.body) else {
+                let snippet = XHTTPHelpers.sanitizeRawBody(chResponse.body, secretsToRedact: [apiKey])
+                throw AdapterError.serverError(
+                    statusCode: chResponse.statusCode,
+                    bodySnippet: snippet.isEmpty ? "Buffer 通道列表响应解析失败。" : snippet
+                )
+            }
+            if let errors = decodedChannels.errors, !errors.isEmpty {
+                throw mapBufferGraphQLErrors(errors, statusCode: chResponse.statusCode, apiKey: apiKey)
+            }
+            allChannels.append(contentsOf: decodedChannels.data?.channels ?? [])
+        }
+
+        if let matched = allChannels.first(where: { $0.id == channelID }) {
+            let label = [matched.displayName, matched.name]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first(where: { !$0.isEmpty }) ?? channelID
+            let service = matched.service?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if service.isEmpty {
+                return "Buffer 连接成功（通道：\(label)）。"
+            }
+            return "Buffer 连接成功（通道：\(label)，平台：\(service)）。"
+        }
+
+        throw AdapterError.invalidConfiguration(
+            reason: "未在当前 Buffer 账号下找到 Channel ID：\(channelID)，请检查 Channel ID 是否正确。"
+        )
+    }
+
+    private func sendViaBuffer(
+        payload: CapturePayload,
+        channelID: String,
+        publishMode: XDestinationSettings.BufferPublishMode,
+        apiKey: String
+    ) async throws -> PublishReceipt {
+        var assetInputs: [[String: [String: String]]] = []
+        var warningMessage: String?
+
+        if !payload.images.isEmpty {
+            if mediaHost.isConfigured {
+                if payload.images.count > Self.maxImagesPerTweet {
+                    throw AdapterError.mediaUploadFailed(
+                        reason: "X 单条推文最多支持 \(Self.maxImagesPerTweet) 张图片（当前 \(payload.images.count) 张）。"
+                    )
+                }
+
+                assetInputs.reserveCapacity(payload.images.count)
+                for image in payload.images {
+                    let remoteURL: URL
+                    do {
+                        remoteURL = try await mediaHost.uploadImage(at: image.localURL, mimeType: image.mimeType)
+                    } catch let error as AdapterError {
+                        throw error
+                    } catch {
+                        throw AdapterError.mediaUploadFailed(
+                            reason: XHTTPHelpers.sanitize(error.localizedDescription, secretsToRedact: [apiKey])
+                        )
+                    }
+                    guard remoteURL.scheme?.lowercased() == "https" else {
+                        throw AdapterError.mediaUploadFailed(
+                            reason: "Buffer API 仅支持公开 HTTPS 图片 URL（图床返回：\(remoteURL.scheme ?? "unknown")）。"
+                        )
+                    }
+                    assetInputs.append(["image": ["url": remoteURL.absoluteString]])
+                }
+            } else {
+                let hasText = !payload.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                guard hasText else {
+                    throw AdapterError.mediaUploadFailed(
+                        reason: "Buffer API 仅支持公开 HTTPS 图片 URL，纯图片内容在未配置可用图床时无法发送，请补充文字说明或配置外部图床。"
+                    )
+                }
+                warningMessage = "Buffer 暂不支持直接上传本地图片（且外部图床未配置），已仅发送文字内容（\(payload.images.count) 张图片未上传）。"
+            }
+        }
+
+        let mutation = """
+        mutation QuickRouteCreatePost($input: CreatePostInput!) {
+          createPost(input: $input) {
+            __typename
+            ... on PostActionSuccess {
+              post {
+                id
+                status
+              }
+            }
+            ... on MutationError {
+              message
+            }
+          }
+        }
+        """
+
+        var input: [String: Any] = [
+            "channelId": channelID,
+            "schedulingType": "automatic",
+            "mode": publishMode.rawValue
+        ]
+        if !(payload.text.isEmpty && !assetInputs.isEmpty) {
+            input["text"] = payload.text
+        }
+        if !assetInputs.isEmpty {
+            input["assets"] = assetInputs
+        }
+
+        let response = try await sendBufferGraphQL(
+            query: mutation,
+            variables: ["input": input],
+            apiKey: apiKey
+        )
+
+        guard let decoded = try? JSONDecoder().decode(BufferCreatePostResponse.self, from: response.body) else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "Buffer 发帖响应无法解析。" : snippet
+            )
+        }
+
+        if let errors = decoded.errors, !errors.isEmpty {
+            throw mapBufferGraphQLErrors(errors, statusCode: response.statusCode, apiKey: apiKey)
+        }
+
+        guard let createPost = decoded.data?.createPost else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "Buffer 响应缺少 data.createPost。" : snippet
+            )
+        }
+
+        if createPost.typename == "MutationError" || (createPost.post == nil && createPost.message != nil) {
+            let rawMsg = createPost.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let sanitized = XHTTPHelpers.sanitize(
+                rawMsg.isEmpty ? "Buffer 创建帖子失败。" : rawMsg,
+                secretsToRedact: [apiKey]
+            )
+            throw AdapterError.serverError(statusCode: response.statusCode, bodySnippet: sanitized)
+        }
+
+        guard let post = createPost.post,
+              !post.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "Buffer 发帖未返回有效 post.id。" : snippet
+            )
+        }
+
+        let status: PublishStatus = warningMessage.map { .warning(message: $0) } ?? .published(remoteURL: nil)
+        return PublishReceipt(
+            destinationID: id,
+            status: status,
+            finishedAt: dateProvider.now
+        )
+    }
+
+    private func sendBufferGraphQL(
+        query: String,
+        variables: [String: Any]?,
+        apiKey: String
+    ) async throws -> HTTPResponseData {
+        var request = URLRequest(url: Self.bufferGraphQLURL)
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+        var payload: [String: Any] = ["query": query]
+        if let variables {
+            payload["variables"] = variables
+        }
+        do {
+            request.httpBody = try JSONSerialization.data(withJSONObject: payload, options: [])
+        } catch {
+            throw AdapterError.encodingError(reason: "Buffer GraphQL 请求 JSON 编码失败：\(error.localizedDescription)")
+        }
+
+        let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
+        try validateBearerAPIResponse(response, providerName: "Buffer", secretsToRedact: [apiKey])
+        return response
+    }
+
+    private func mapBufferGraphQLErrors(
+        _ errors: [BufferGraphQLErrorItem],
+        statusCode: Int,
+        apiKey: String
+    ) -> AdapterError {
+        let messages = errors
+            .compactMap { $0.message?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let combined = XHTTPHelpers.sanitize(
+            messages.isEmpty ? "Buffer GraphQL 返回错误。" : messages.joined(separator: "; "),
+            secretsToRedact: [apiKey]
+        )
+
+        let isAuthError = errors.contains { item in
+            let code = item.extensions?.code?.uppercased() ?? ""
+            if code == "UNAUTHENTICATED" || code == "UNAUTHORIZED" || code == "FORBIDDEN" {
+                return true
+            }
+            let lowerMsg = item.message?.lowercased() ?? ""
+            return lowerMsg.contains("unauthorized") || lowerMsg.contains("unauthenticated") || lowerMsg.contains("invalid token")
+        }
+
+        if isAuthError {
+            return .unauthorized(message: combined)
+        }
+        return .serverError(statusCode: statusCode, bodySnippet: combined)
+    }
+
+    private func validateBearerAPIResponse(
+        _ response: HTTPResponseData,
+        providerName: String,
+        secretsToRedact: [String]
+    ) throws {
+        guard !(200...299).contains(response.statusCode) else {
+            return
+        }
+
+        let detail = XHTTPHelpers.extractErrorDetail(from: response.body, secretsToRedact: secretsToRedact)
+
+        if response.statusCode == 401 || response.statusCode == 403 {
+            throw AdapterError.unauthorized(
+                message: detail.isEmpty ? "\(providerName) API Key 无效或权限不足。" : detail
+            )
+        }
+
+        if response.statusCode == 429 {
+            let retryAfter = Self.parseRetryAfterSeconds(from: response.headers)
+            let message = detail.isEmpty ? "触发 \(providerName) API 速率限制。" : detail
             throw AdapterError.rateLimited(retryAfterSeconds: retryAfter, message: message)
         }
 

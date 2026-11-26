@@ -1029,6 +1029,12 @@ struct XDestinationEditor: View {
 
     @State private var settings: XDestinationSettings
     @State private var hasCredentials = false
+    @State private var typefullyAPIKey: String = ""
+    @State private var showTypefullyAPIKey = false
+    @State private var hasUnsavedTypefullyKey = false
+    @State private var bufferAPIKey: String = ""
+    @State private var showBufferAPIKey = false
+    @State private var hasUnsavedBufferKey = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var isAuthorizing = false
@@ -1044,39 +1050,62 @@ struct XDestinationEditor: View {
         _settings = State(initialValue: initialSettings)
     }
 
+    private var hasUnsavedSecretEdits: Bool {
+        (settings.mode == .typefullyAPI && hasUnsavedTypefullyKey)
+            || (settings.mode == .bufferAPI && hasUnsavedBufferKey)
+    }
+
+    private var modeDescription: String {
+        switch settings.mode {
+        case .webIntent:
+            return "无需 API Key，打开网页预填正文；带图时自动复制首图"
+        case .typefullyAPI:
+            return "通过 Typefully API v2 发推或加入队列（支持最多 4 张图片直传）"
+        case .bufferAPI:
+            return "通过 Buffer GraphQL API 发布或排期（需搭配图床直传图片，否则带图降级仅发文字）"
+        case .oauth2PKCE:
+            return "使用自己的 X App Client ID 授权直发（支持图文）"
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 DestinationEditorHeader(
                     destination: destination,
                     controller: controller,
-                    subtitle: "支持网页发帖或 OAuth 2.0 直发"
+                    subtitle: "支持网页 Intent、Typefully、Buffer 或 OAuth 2.0 发布"
                 )
 
                 SettingsSection("发送模式", systemImage: "paperplane") {
                     VStack(alignment: .leading, spacing: 10) {
                         Picker("发送模式", selection: $settings.mode) {
                             Text("网页 Intent").tag(XDestinationSettings.Mode.webIntent)
-                            Text("OAuth 2.0 直发").tag(XDestinationSettings.Mode.oauth2PKCE)
+                            Text("Typefully").tag(XDestinationSettings.Mode.typefullyAPI)
+                            Text("Buffer").tag(XDestinationSettings.Mode.bufferAPI)
+                            Text("OAuth 2.0").tag(XDestinationSettings.Mode.oauth2PKCE)
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
 
-                        Text(
-                            settings.mode == .oauth2PKCE
-                                ? "使用自己的 X App Client ID 授权直发（支持图文）"
-                                : "无需 API Key，打开网页预填正文；带图时自动复制首图"
-                        )
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text(modeDescription)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(14)
                 }
 
-                if settings.mode == .oauth2PKCE {
+                switch settings.mode {
+                case .oauth2PKCE:
                     oauthConfigurationSection
                     oauthCredentialsSection
+                case .typefullyAPI:
+                    typefullyConfigurationSection
+                case .bufferAPI:
+                    bufferConfigurationSection
+                case .webIntent:
+                    EmptyView()
                 }
 
                 if let statusMessage {
@@ -1084,14 +1113,14 @@ struct XDestinationEditor: View {
                 }
 
                 HStack(spacing: 10) {
+                    if hasUnsavedSecretEdits {
+                        StatusPill(text: "有未保存凭据修改", color: .orange)
+                    }
+
                     Spacer()
 
                     Button("保存配置") {
-                        Task {
-                            await persistConfig()
-                            statusMessage = "X 出口配置已保存"
-                            statusIsError = false
-                        }
+                        Task { await saveAllAndShowStatus() }
                     }
                     .buttonStyle(.bordered)
 
@@ -1113,13 +1142,154 @@ struct XDestinationEditor: View {
         }
         .onAppear {
             refreshCredentialStatus()
+            loadAPIKeysFromKeychain()
         }
         .onChange(of: settings.mode) { _, _ in
+            statusMessage = nil
+            Task { await persistConfig() }
+        }
+        .onChange(of: settings.typefullyPublishMode) { _, _ in
+            Task { await persistConfig() }
+        }
+        .onChange(of: settings.bufferPublishMode) { _, _ in
             Task { await persistConfig() }
         }
         .onDisappear {
             guard controller.destinations.contains(where: { $0.id == destination.id }) else { return }
+            persistSecretsBestEffort()
             Task { await persistConfig() }
+        }
+    }
+
+    private var typefullyConfigurationSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsSection("Typefully API 配置", systemImage: "key.fill") {
+                SettingsInputRow(
+                    "API Key",
+                    placeholder: "typ_...",
+                    text: $typefullyAPIKey,
+                    isMonospaced: true,
+                    isSecure: !showTypefullyAPIKey
+                ) {
+                    Button {
+                        showTypefullyAPIKey.toggle()
+                    } label: {
+                        Image(systemName: showTypefullyAPIKey ? "eye.slash" : "eye")
+                            .font(.system(size: 12))
+                            .frame(width: 24, height: 20)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(showTypefullyAPIKey ? "隐藏 API Key" : "显示 API Key")
+                }
+                .onChange(of: typefullyAPIKey) { _, _ in
+                    hasUnsavedTypefullyKey = true
+                }
+
+                SettingsCardDivider()
+
+                SettingsInputRow(
+                    "Social Set ID",
+                    placeholder: "例如：12345",
+                    text: $settings.typefullySocialSetID
+                )
+
+                SettingsCardDivider()
+
+                SettingsRow(
+                    title: "发布方式",
+                    subtitle: typefullyPublishModeSubtitle
+                ) {
+                    Picker("发布方式", selection: $settings.typefullyPublishMode) {
+                        Text("立即发布").tag(XDestinationSettings.TypefullyPublishMode.now)
+                        Text("加入队列").tag(XDestinationSettings.TypefullyPublishMode.nextFreeSlot)
+                        Text("仅存草稿").tag(XDestinationSettings.TypefullyPublishMode.draft)
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+            }
+
+            Text("API Key 仅保存在 macOS Keychain；可在 Typefully Settings → Integrations 生成密钥并查看 Social Set ID。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var typefullyPublishModeSubtitle: String {
+        switch settings.typefullyPublishMode {
+        case .now:
+            return "请求参数 publish_at = \"now\"，提交后立即发推"
+        case .nextFreeSlot:
+            return "请求参数 publish_at = \"next-free-slot\"，排入队列"
+        case .draft:
+            return "省略 publish_at，仅保存至 Typefully 草稿箱"
+        }
+    }
+
+    private var bufferConfigurationSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SettingsSection("Buffer API 配置", systemImage: "key.fill") {
+                SettingsInputRow(
+                    "API Key",
+                    placeholder: "Buffer API Key",
+                    text: $bufferAPIKey,
+                    isMonospaced: true,
+                    isSecure: !showBufferAPIKey
+                ) {
+                    Button {
+                        showBufferAPIKey.toggle()
+                    } label: {
+                        Image(systemName: showBufferAPIKey ? "eye.slash" : "eye")
+                            .font(.system(size: 12))
+                            .frame(width: 24, height: 20)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help(showBufferAPIKey ? "隐藏 API Key" : "显示 API Key")
+                }
+                .onChange(of: bufferAPIKey) { _, _ in
+                    hasUnsavedBufferKey = true
+                }
+
+                SettingsCardDivider()
+
+                SettingsInputRow(
+                    "Channel ID",
+                    placeholder: "X 通道 ID（如 65f1a2...）",
+                    text: $settings.bufferChannelID
+                )
+
+                SettingsCardDivider()
+
+                SettingsRow(
+                    title: "发布方式",
+                    subtitle: bufferPublishModeSubtitle
+                ) {
+                    Picker("发布方式", selection: $settings.bufferPublishMode) {
+                        Text("立即发布").tag(XDestinationSettings.BufferPublishMode.shareNow)
+                        Text("加入队列").tag(XDestinationSettings.BufferPublishMode.addToQueue)
+                        Text("下一条发布").tag(XDestinationSettings.BufferPublishMode.shareNext)
+                    }
+                    .labelsHidden()
+                    .frame(width: 150)
+                }
+            }
+
+            Text("API Key 仅保存在 macOS Keychain；Buffer 仅支持公开 HTTPS 图片 URL，未配置图床时带图正文将降级仅发文字并提示。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var bufferPublishModeSubtitle: String {
+        switch settings.bufferPublishMode {
+        case .shareNow:
+            return "对应 GraphQL ShareMode: shareNow"
+        case .addToQueue:
+            return "对应 GraphQL ShareMode: addToQueue"
+        case .shareNext:
+            return "对应 GraphQL ShareMode: shareNext"
         }
     }
 
@@ -1138,9 +1308,9 @@ struct XDestinationEditor: View {
                 placeholder: "quickroute://oauth/x",
                 text: $settings.oauthRedirectURI
             ) {
-                if settings.oauthRedirectURI != "quickroute://oauth/x" {
+                if settings.oauthRedirectURI != XDestinationSettings.defaultOAuthRedirectURI {
                     Button("恢复默认") {
-                        settings.oauthRedirectURI = "quickroute://oauth/x"
+                        settings.oauthRedirectURI = XDestinationSettings.defaultOAuthRedirectURI
                     }
                     .controlSize(.small)
                     .buttonStyle(.bordered)
@@ -1199,10 +1369,49 @@ struct XDestinationEditor: View {
         hasCredentials = controller.hasXCredentials(for: destination)
     }
 
+    private func loadAPIKeysFromKeychain() {
+        typefullyAPIKey = controller.loadKeychainSecret(forKey: settings.typefullyAPIKeyKeychainKey) ?? ""
+        hasUnsavedTypefullyKey = false
+        bufferAPIKey = controller.loadKeychainSecret(forKey: settings.bufferAPIKeyKeychainKey) ?? ""
+        hasUnsavedBufferKey = false
+    }
+
+    private func saveActiveSecrets() throws {
+        if hasUnsavedTypefullyKey || settings.mode == .typefullyAPI {
+            let trimmedTypefully = typefullyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            try controller.saveKeychainSecret(trimmedTypefully, forKey: settings.typefullyAPIKeyKeychainKey)
+            hasUnsavedTypefullyKey = false
+        }
+        if hasUnsavedBufferKey || settings.mode == .bufferAPI {
+            let trimmedBuffer = bufferAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            try controller.saveKeychainSecret(trimmedBuffer, forKey: settings.bufferAPIKeyKeychainKey)
+            hasUnsavedBufferKey = false
+        }
+    }
+
+    private func persistSecretsBestEffort() {
+        if hasUnsavedTypefullyKey {
+            let trimmed = typefullyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            try? controller.saveKeychainSecret(trimmed, forKey: settings.typefullyAPIKeyKeychainKey)
+            hasUnsavedTypefullyKey = false
+        }
+        if hasUnsavedBufferKey {
+            let trimmed = bufferAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            try? controller.saveKeychainSecret(trimmed, forKey: settings.bufferAPIKeyKeychainKey)
+            hasUnsavedBufferKey = false
+        }
+    }
+
     private func currentDestinationConfig() -> DestinationConfig {
         var resolved = settings
         if resolved.oauthRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolved.oauthRedirectURI = "quickroute://oauth/x"
+            resolved.oauthRedirectURI = XDestinationSettings.defaultOAuthRedirectURI
+        }
+        if resolved.typefullyAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolved.typefullyAPIKeyKeychainKey = XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
+        }
+        if resolved.bufferAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            resolved.bufferAPIKeyKeychainKey = XDestinationSettings.defaultBufferAPIKeyKeychainKey
         }
         var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
         updated.settings = .x(resolved)
@@ -1211,6 +1420,18 @@ struct XDestinationEditor: View {
 
     private func persistConfig() async {
         await controller.saveDestination(currentDestinationConfig())
+    }
+
+    private func saveAllAndShowStatus() async {
+        do {
+            try saveActiveSecrets()
+            await persistConfig()
+            statusMessage = "X 出口配置已保存"
+            statusIsError = false
+        } catch {
+            statusMessage = error.localizedDescription
+            statusIsError = true
+        }
     }
 
     private func runOAuthAuthorization() async {
@@ -1250,10 +1471,11 @@ struct XDestinationEditor: View {
             refreshCredentialStatus()
         }
 
-        let config = currentDestinationConfig()
-        await controller.saveDestination(config)
-
         do {
+            try saveActiveSecrets()
+            let config = currentDestinationConfig()
+            await controller.saveDestination(config)
+
             let summary = try await controller.testDestinationConnection(config)
             statusMessage = summary
             statusIsError = false

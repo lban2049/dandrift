@@ -12,6 +12,10 @@ struct XAdapterTests {
     private static let sampleRefreshToken = "x-refresh-token-secret-67890"
     private static let refreshedAccessToken = "x-access-token-refreshed-99999"
     private static let refreshedRefreshToken = "x-refresh-token-refreshed-88888"
+    private static let sampleTypefullyAPIKey = "typ_test_secret_api_key_abcdef"
+    private static let sampleTypefullySocialSetID = "12345"
+    private static let sampleBufferAPIKey = "buf_test_secret_api_key_xyz789"
+    private static let sampleBufferChannelID = "65f1a2b3c4d5e6f708091011"
 
     // MARK: - Helpers
 
@@ -21,7 +25,13 @@ struct XAdapterTests {
         kind: DestinationKind = .x,
         mode: XDestinationSettings.Mode = .oauth2PKCE,
         clientID: String = XAdapterTests.sampleClientID,
-        oauthRedirectURI: String = XAdapterTests.sampleRedirectURI
+        oauthRedirectURI: String = XAdapterTests.sampleRedirectURI,
+        typefullySocialSetID: String = XAdapterTests.sampleTypefullySocialSetID,
+        typefullyPublishMode: XDestinationSettings.TypefullyPublishMode = .now,
+        typefullyAPIKeyKeychainKey: String = XDestinationSettings.defaultTypefullyAPIKeyKeychainKey,
+        bufferChannelID: String = XAdapterTests.sampleBufferChannelID,
+        bufferPublishMode: XDestinationSettings.BufferPublishMode = .shareNow,
+        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey
     ) -> DestinationConfig {
         DestinationConfig(
             id: id,
@@ -34,7 +44,13 @@ struct XAdapterTests {
                 XDestinationSettings(
                     clientID: clientID,
                     mode: mode,
-                    oauthRedirectURI: oauthRedirectURI
+                    oauthRedirectURI: oauthRedirectURI,
+                    typefullySocialSetID: typefullySocialSetID,
+                    typefullyPublishMode: typefullyPublishMode,
+                    typefullyAPIKeyKeychainKey: typefullyAPIKeyKeychainKey,
+                    bufferChannelID: bufferChannelID,
+                    bufferPublishMode: bufferPublishMode,
+                    bufferAPIKeyKeychainKey: bufferAPIKeyKeychainKey
                 )
             )
         )
@@ -47,9 +63,18 @@ struct XAdapterTests {
         oauthRedirectURI: String = XAdapterTests.sampleRedirectURI,
         accessToken: String? = XAdapterTests.sampleAccessToken,
         refreshToken: String? = XAdapterTests.sampleRefreshToken,
+        typefullySocialSetID: String = XAdapterTests.sampleTypefullySocialSetID,
+        typefullyPublishMode: XDestinationSettings.TypefullyPublishMode = .now,
+        typefullyAPIKeyKeychainKey: String = XDestinationSettings.defaultTypefullyAPIKeyKeychainKey,
+        typefullyAPIKey: String? = XAdapterTests.sampleTypefullyAPIKey,
+        bufferChannelID: String = XAdapterTests.sampleBufferChannelID,
+        bufferPublishMode: XDestinationSettings.BufferPublishMode = .shareNow,
+        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey,
+        bufferAPIKey: String? = XAdapterTests.sampleBufferAPIKey,
         transport: MockHTTPTransport = MockHTTPTransport(),
         clipboard: MockClipboardService = MockClipboardService(),
         workspace: MockWorkspaceOpener = MockWorkspaceOpener(),
+        mediaHost: MockMediaHost = MockMediaHost(isConfigured: false),
         dateProvider: FixedDateProvider = FixedDateProvider(),
         tokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator()
     ) throws -> (
@@ -59,12 +84,19 @@ struct XAdapterTests {
         transport: MockHTTPTransport,
         clipboard: MockClipboardService,
         workspace: MockWorkspaceOpener,
+        mediaHost: MockMediaHost,
         dateProvider: FixedDateProvider
     ) {
         let resolvedConfig = config ?? makeConfig(
             mode: mode,
             clientID: clientID,
-            oauthRedirectURI: oauthRedirectURI
+            oauthRedirectURI: oauthRedirectURI,
+            typefullySocialSetID: typefullySocialSetID,
+            typefullyPublishMode: typefullyPublishMode,
+            typefullyAPIKeyKeychainKey: typefullyAPIKeyKeychainKey,
+            bufferChannelID: bufferChannelID,
+            bufferPublishMode: bufferPublishMode,
+            bufferAPIKeyKeychainKey: bufferAPIKeyKeychainKey
         )
         let keychain = InMemoryKeychainStore()
         if let accessToken {
@@ -73,6 +105,12 @@ struct XAdapterTests {
         if let refreshToken {
             try keychain.set(refreshToken, forKey: XOAuthPKCE.defaultRefreshTokenKeychainKey)
         }
+        if let typefullyAPIKey, !typefullyAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try keychain.set(typefullyAPIKey, forKey: typefullyAPIKeyKeychainKey)
+        }
+        if let bufferAPIKey, !bufferAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            try keychain.set(bufferAPIKey, forKey: bufferAPIKeyKeychainKey)
+        }
 
         let adapter = XAdapter(
             config: resolvedConfig,
@@ -80,10 +118,11 @@ struct XAdapterTests {
             httpTransport: transport,
             clipboard: clipboard,
             workspace: workspace,
+            mediaHost: mediaHost,
             dateProvider: dateProvider,
             tokenRefreshCoordinator: tokenRefreshCoordinator
         )
-        return (adapter, resolvedConfig, keychain, transport, clipboard, workspace, dateProvider)
+        return (adapter, resolvedConfig, keychain, transport, clipboard, workspace, mediaHost, dateProvider)
     }
 
     private func decodeJSONObject(from request: URLRequest) throws -> [String: Any] {
@@ -696,6 +735,640 @@ struct XAdapterTests {
             }
         }
         #expect(env.transport.recordedRequests.isEmpty)
+    }
+
+    // MARK: - TC-X-09: Typefully 配置校验与连接测试
+
+    @Test("TC-X-09: Typefully validates Social Set ID and Keychain API Key, and verifies /v2/social-sets")
+    func typefullyValidationAndTestConnection() async throws {
+        // 1. Missing Social Set ID -> invalidConfiguration
+        let missingSet = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "  \n ")
+        do {
+            try missingSet.adapter.validateConfiguration()
+            Issue.record("Expected invalidConfiguration when typefullySocialSetID is empty")
+        } catch let error as AdapterError {
+            guard case .invalidConfiguration = error else {
+                Issue.record("Expected invalidConfiguration, got \(error)")
+                return
+            }
+        }
+
+        // 2. Missing API Key in Keychain -> missingCredential
+        let missingKey = try makeAdapter(mode: .typefullyAPI, typefullyAPIKey: nil)
+        #expect(throws: AdapterError.missingCredential(key: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey)) {
+            try missingKey.adapter.validateConfiguration()
+        }
+
+        // 3. Valid configuration passes
+        let env = try makeAdapter(mode: .typefullyAPI)
+        try env.adapter.validateConfiguration()
+        #expect(env.adapter.supportsImages == true)
+
+        // 4. testConnection matches Social Set and returns descriptive summary
+        env.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "results": [
+                { "id": 12345, "username": "dandrift_app", "name": "Dandrift Official" }
+              ],
+              "count": 1,
+              "next": null
+            }
+            """
+        )
+        let status = try await env.adapter.testConnection()
+        #expect(status.contains("dandrift_app") || status.contains("Dandrift Official"))
+        let req = try #require(env.transport.recordedRequests.first)
+        #expect(req.httpMethod == "GET")
+        #expect(req.url?.absoluteString == "https://api.typefully.com/v2/social-sets")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.sampleTypefullyAPIKey)")
+
+        // 5. testConnection throws invalidConfiguration when Social Set ID is absent from results (next == null)
+        let unmatchedEnv = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "99999")
+        unmatchedEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"results":[{"id":12345,"username":"other","name":"Other"}],"next":null}"#
+        )
+        do {
+            _ = try await unmatchedEnv.adapter.testConnection()
+            Issue.record("Expected invalidConfiguration when social_set_id is not found")
+        } catch let error as AdapterError {
+            guard case .invalidConfiguration = error else {
+                Issue.record("Expected invalidConfiguration, got \(error)")
+                return
+            }
+        }
+
+        // 6. 401/403 maps to .unauthorized and redacts API key
+        let authFailEnv = try makeAdapter(mode: .typefullyAPI)
+        authFailEnv.transport.enqueue(
+            statusCode: 403,
+            bodyString: #"{"detail":"Invalid token \#(Self.sampleTypefullyAPIKey)"}"#
+        )
+        do {
+            _ = try await authFailEnv.adapter.testConnection()
+            Issue.record("Expected AdapterError.unauthorized")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleTypefullyAPIKey))
+        }
+    }
+
+    // MARK: - TC-X-10: Typefully 纯文本与多发布策略
+
+    @Test("TC-X-10: Typefully sends plain text across now / next-free-slot / draft modes and parses receipt URL")
+    func typefullyPlainTextAndPublishModes() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_732_530_000)
+
+        // 1. Mode .now -> publish_at: "now", prefers x_published_url -> share_url -> private_url
+        let nowEnv = try makeAdapter(
+            mode: .typefullyAPI,
+            typefullyPublishMode: .now,
+            dateProvider: FixedDateProvider(now: fixedNow)
+        )
+        nowEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: """
+            {
+              "id": "draft-1",
+              "share_url": "https://typefully.com/share/abc",
+              "private_url": "https://typefully.com/?d=1&a=2",
+              "x_published_url": "https://x.com/dandrift_app/status/777888"
+            }
+            """
+        )
+        let nowReceipt = try await nowEnv.adapter.send(payload: CapturePayload(text: "Hello Typefully \"now\"!\nLine 2"))
+        #expect(nowReceipt.destinationID == nowEnv.config.id)
+        #expect(nowReceipt.finishedAt == fixedNow)
+        #expect(nowReceipt.status == .published(remoteURL: URL(string: "https://x.com/dandrift_app/status/777888")))
+
+        let nowReq = try #require(nowEnv.transport.recordedRequests.first)
+        #expect(nowReq.httpMethod == "POST")
+        #expect(nowReq.url?.absoluteString == "https://api.typefully.com/v2/social-sets/12345/drafts")
+        #expect(nowReq.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.sampleTypefullyAPIKey)")
+        let nowJSON = try decodeJSONObject(from: nowReq)
+        #expect(nowJSON["publish_at"] as? String == "now")
+        let nowPlatforms = try #require(nowJSON["platforms"] as? [String: Any])
+        let nowX = try #require(nowPlatforms["x"] as? [String: Any])
+        #expect(nowX["enabled"] as? Bool == true)
+        let nowPosts = try #require(nowX["posts"] as? [[String: Any]])
+        #expect(nowPosts.first?["text"] as? String == "Hello Typefully \"now\"!\nLine 2")
+
+        // 2. Mode .nextFreeSlot -> publish_at: "next-free-slot", falls back to share_url
+        let queueEnv = try makeAdapter(mode: .typefullyAPI, typefullyPublishMode: .nextFreeSlot)
+        queueEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"id":"draft-2","share_url":"https://typefully.com/share/queued","private_url":"https://typefully.com/?d=2"}"#
+        )
+        let queueReceipt = try await queueEnv.adapter.send(payload: CapturePayload(text: "Queued post"))
+        #expect(queueReceipt.status == .published(remoteURL: URL(string: "https://typefully.com/share/queued")))
+        let queueJSON = try decodeJSONObject(from: try #require(queueEnv.transport.recordedRequests.first))
+        #expect(queueJSON["publish_at"] as? String == "next-free-slot")
+
+        // 3. Mode .draft -> omits publish_at, falls back to private_url
+        let draftEnv = try makeAdapter(mode: .typefullyAPI, typefullyPublishMode: .draft)
+        draftEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"id":"draft-3","private_url":"https://typefully.com/?d=3"}"#
+        )
+        let draftReceipt = try await draftEnv.adapter.send(payload: CapturePayload(text: "Save as draft"))
+        #expect(draftReceipt.status == .published(remoteURL: URL(string: "https://typefully.com/?d=3")))
+        let draftJSON = try decodeJSONObject(from: try #require(draftEnv.transport.recordedRequests.first))
+        #expect(draftJSON["publish_at"] == nil)
+    }
+
+    // MARK: - TC-X-11: Typefully 预签名两步传图与异常脱敏
+
+    @Test("TC-X-11: Typefully uploads up to 4 images via presigned PUT without Authorization header and attaches media_ids")
+    func typefullyPresignedImageUploadAndErrors() async throws {
+        let tempDir = try TestTempDirectory(prefix: "typefully-media")
+        defer { tempDir.cleanup() }
+        let img1 = try createTempImage(in: tempDir, name: "截屏 1.png", bytes: [0x89, 0x50, 0x4E, 0x47, 0x11])
+        let img2 = try createTempImage(in: tempDir, name: "shot-2.png", bytes: [0x89, 0x50, 0x4E, 0x47, 0x22])
+
+        let env = try makeAdapter(mode: .typefullyAPI, typefullyPublishMode: .now)
+        // Image 1: POST /media/upload -> PUT presigned S3
+        env.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"media_id":"med-uuid-1","upload_url":"https://uploads.example.com/s3/one?sig=xyz"}"#
+        )
+        env.transport.enqueue(statusCode: 200, bodyString: "")
+        // Image 2: POST /media/upload -> PUT presigned S3
+        env.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"media_id":"med-uuid-2","upload_url":"https://uploads.example.com/s3/two?sig=abc"}"#
+        )
+        env.transport.enqueue(statusCode: 204, bodyString: "")
+        // Draft creation
+        env.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"id":"draft-media","share_url":"https://typefully.com/share/media-ok"}"#
+        )
+
+        let receipt = try await env.adapter.send(payload: CapturePayload(text: "With 2 images", images: [img1, img2]))
+        #expect(receipt.status == .published(remoteURL: URL(string: "https://typefully.com/share/media-ok")))
+
+        let requests = env.transport.recordedRequests
+        #expect(requests.count == 5)
+
+        // Verify init upload 1 (ASCII sanitized file_name + Bearer auth)
+        #expect(requests[0].httpMethod == "POST")
+        #expect(requests[0].url?.absoluteString == "https://api.typefully.com/v2/social-sets/12345/media/upload")
+        #expect(requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.sampleTypefullyAPIKey)")
+        let init1JSON = try decodeJSONObject(from: requests[0])
+        let fileName1 = try #require(init1JSON["file_name"] as? String)
+        #expect(fileName1.hasSuffix(".png"))
+        #expect(!fileName1.contains(" "))
+
+        // Verify PUT 1: raw bytes and NO Authorization header
+        #expect(requests[1].httpMethod == "PUT")
+        #expect(requests[1].url?.absoluteString == "https://uploads.example.com/s3/one?sig=xyz")
+        #expect(requests[1].value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(requests[1].value(forHTTPHeaderField: "Content-Type") == nil)
+        #expect(requests[1].httpBody == Data([0x89, 0x50, 0x4E, 0x47, 0x11]))
+
+        // Verify PUT 2: raw bytes and NO Authorization header
+        #expect(requests[3].httpMethod == "PUT")
+        #expect(requests[3].url?.absoluteString == "https://uploads.example.com/s3/two?sig=abc")
+        #expect(requests[3].value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(requests[3].httpBody == Data([0x89, 0x50, 0x4E, 0x47, 0x22]))
+
+        // Verify draft request carries media_ids
+        let draftReq = requests[4]
+        #expect(draftReq.url?.absoluteString == "https://api.typefully.com/v2/social-sets/12345/drafts")
+        let draftJSON = try decodeJSONObject(from: draftReq)
+        let platforms = try #require(draftJSON["platforms"] as? [String: Any])
+        let xObj = try #require(platforms["x"] as? [String: Any])
+        let posts = try #require(xObj["posts"] as? [[String: Any]])
+        #expect(posts.first?["media_ids"] as? [String] == ["med-uuid-1", "med-uuid-2"])
+
+        // Reject >4 images without making any HTTP calls
+        let tooMany = try (1...5).map { idx in
+            try createTempImage(in: tempDir, name: "extra-\(idx).png", bytes: [UInt8(idx)])
+        }
+        let excessEnv = try makeAdapter(mode: .typefullyAPI)
+        do {
+            _ = try await excessEnv.adapter.send(payload: CapturePayload(text: "5 images", images: tooMany))
+            Issue.record("Expected mediaUploadFailed for >4 images")
+        } catch let error as AdapterError {
+            guard case .mediaUploadFailed = error else {
+                Issue.record("Expected mediaUploadFailed, got \(error)")
+                return
+            }
+        }
+        #expect(excessEnv.transport.recordedRequests.isEmpty)
+
+        // Presigned PUT failure aborts draft creation and throws mediaUploadFailed
+        let putFailEnv = try makeAdapter(mode: .typefullyAPI)
+        putFailEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"media_id":"med-1","upload_url":"https://uploads.example.com/s3/fail"}"#
+        )
+        putFailEnv.transport.enqueue(statusCode: 403, bodyString: "SignatureDoesNotMatch")
+        do {
+            _ = try await putFailEnv.adapter.send(payload: CapturePayload(text: "Abort draft", images: [img1]))
+            Issue.record("Expected mediaUploadFailed when presigned PUT returns 403")
+        } catch let error as AdapterError {
+            guard case .mediaUploadFailed = error else {
+                Issue.record("Expected mediaUploadFailed, got \(error)")
+                return
+            }
+        }
+        #expect(putFailEnv.transport.recordedRequests.count == 2)
+
+        // Timeout, 500 with leaked key, and invalid JSON response
+        let timeoutTransport = MockHTTPTransport { _ in throw URLError(.timedOut) }
+        let timeoutEnv = try makeAdapter(mode: .typefullyAPI, transport: timeoutTransport)
+        await #expect(throws: AdapterError.networkTimeout) {
+            _ = try await timeoutEnv.adapter.send(payload: CapturePayload(text: "Timeout"))
+        }
+
+        let serverErrEnv = try makeAdapter(mode: .typefullyAPI)
+        serverErrEnv.transport.enqueue(
+            statusCode: 500,
+            bodyString: #"{"error":"Upstream crash with Bearer \#(Self.sampleTypefullyAPIKey)"}"#
+        )
+        do {
+            _ = try await serverErrEnv.adapter.send(payload: CapturePayload(text: "500 err"))
+            Issue.record("Expected serverError")
+        } catch let error as AdapterError {
+            guard case let .serverError(statusCode, bodySnippet) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(statusCode == 500)
+            #expect(!bodySnippet.contains(Self.sampleTypefullyAPIKey))
+            #expect(bodySnippet.contains("[REDACTED]"))
+        }
+
+        let badJSONEnv = try makeAdapter(mode: .typefullyAPI)
+        badJSONEnv.transport.enqueue(statusCode: 201, bodyString: "not-json-\(Self.sampleTypefullyAPIKey)")
+        do {
+            _ = try await badJSONEnv.adapter.send(payload: CapturePayload(text: "Bad JSON"))
+            Issue.record("Expected serverError for unparseable draft response")
+        } catch let error as AdapterError {
+            guard case let .serverError(_, bodySnippet) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(!bodySnippet.contains(Self.sampleTypefullyAPIKey))
+        }
+    }
+
+    // MARK: - TC-X-12: Buffer 配置校验与连接测试
+
+    @Test("TC-X-12: Buffer validates Channel ID and Keychain API Key, and verifies channel via GraphQL")
+    func bufferValidationAndTestConnection() async throws {
+        // 1. Missing channelID -> invalidConfiguration
+        let missingChannel = try makeAdapter(mode: .bufferAPI, bufferChannelID: "   ")
+        do {
+            try missingChannel.adapter.validateConfiguration()
+            Issue.record("Expected invalidConfiguration when bufferChannelID is empty")
+        } catch let error as AdapterError {
+            guard case .invalidConfiguration = error else {
+                Issue.record("Expected invalidConfiguration, got \(error)")
+                return
+            }
+        }
+
+        // 2. Missing API Key -> missingCredential
+        let missingKey = try makeAdapter(mode: .bufferAPI, bufferAPIKey: nil)
+        #expect(throws: AdapterError.missingCredential(key: XDestinationSettings.defaultBufferAPIKeyKeychainKey)) {
+            try missingKey.adapter.validateConfiguration()
+        }
+
+        // 3. Valid configuration passes
+        let env = try makeAdapter(mode: .bufferAPI)
+        try env.adapter.validateConfiguration()
+
+        // 4. testConnection queries organizations then channels and matches bufferChannelID
+        env.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "data": {
+                "account": {
+                  "id": "acc-1",
+                  "organizations": [
+                    { "id": "org-1", "name": "Personal" }
+                  ]
+                }
+              }
+            }
+            """
+        )
+        env.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "data": {
+                "channels": [
+                  {
+                    "id": "\(Self.sampleBufferChannelID)",
+                    "name": "@dandrift_x",
+                    "displayName": "Dandrift X",
+                    "service": "twitter"
+                  }
+                ]
+              }
+            }
+            """
+        )
+        let summary = try await env.adapter.testConnection()
+        #expect(summary.contains("Dandrift X") || summary.contains("@dandrift_x"))
+        #expect(env.transport.recordedRequests.count == 2)
+        for req in env.transport.recordedRequests {
+            #expect(req.httpMethod == "POST")
+            #expect(req.url?.absoluteString == "https://api.buffer.com")
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.sampleBufferAPIKey)")
+        }
+
+        // 5. Missing target channel throws invalidConfiguration
+        let notFoundEnv = try makeAdapter(mode: .bufferAPI, bufferChannelID: "missing-ch-id")
+        notFoundEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"account":{"id":"acc-1","organizations":[{"id":"org-1","name":"Org"}]}}}"#
+        )
+        notFoundEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"channels":[{"id":"other-ch","name":"Other","service":"twitter"}]}}"#
+        )
+        do {
+            _ = try await notFoundEnv.adapter.testConnection()
+            Issue.record("Expected invalidConfiguration when channelID is missing")
+        } catch let error as AdapterError {
+            guard case .invalidConfiguration = error else {
+                Issue.record("Expected invalidConfiguration, got \(error)")
+                return
+            }
+        }
+    }
+
+    // MARK: - TC-X-13: Buffer 纯文本、发布模式与 GraphQL 错误映射
+
+    @Test("TC-X-13: Buffer sends createPost GraphQL mutation across modes and maps GraphQL/HTTP errors safely")
+    func bufferPlainTextPublishAndErrors() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_732_540_000)
+
+        for (publishMode, expectedRawMode) in [
+            (XDestinationSettings.BufferPublishMode.shareNow, "shareNow"),
+            (.addToQueue, "addToQueue"),
+            (.shareNext, "shareNext")
+        ] {
+            let env = try makeAdapter(
+                mode: .bufferAPI,
+                bufferPublishMode: publishMode,
+                dateProvider: FixedDateProvider(now: fixedNow)
+            )
+            env.transport.enqueue(
+                statusCode: 200,
+                bodyString: """
+                {
+                  "data": {
+                    "createPost": {
+                      "__typename": "PostActionSuccess",
+                      "post": {
+                        "id": "buf-post-101",
+                        "status": "scheduled",
+                        "text": "Buffer test"
+                      }
+                    }
+                  }
+                }
+                """
+            )
+
+            let receipt = try await env.adapter.send(payload: CapturePayload(text: "Buffer \"hello\"\n#QuickRoute"))
+            #expect(receipt.destinationID == env.config.id)
+            #expect(receipt.finishedAt == fixedNow)
+            #expect(receipt.status == .published(remoteURL: nil))
+
+            let req = try #require(env.transport.recordedRequests.first)
+            #expect(req.httpMethod == "POST")
+            #expect(req.url?.absoluteString == "https://api.buffer.com")
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.sampleBufferAPIKey)")
+
+            let bodyJSON = try decodeJSONObject(from: req)
+            let query = try #require(bodyJSON["query"] as? String)
+            #expect(query.contains("createPost"))
+            let variables = try #require(bodyJSON["variables"] as? [String: Any])
+            let input = try #require(variables["input"] as? [String: Any])
+            #expect(input["channelId"] as? String == Self.sampleBufferChannelID)
+            #expect(input["text"] as? String == "Buffer \"hello\"\n#QuickRoute")
+            #expect(input["schedulingType"] as? String == "automatic")
+            #expect(input["mode"] as? String == expectedRawMode)
+            #expect(input["assets"] == nil)
+        }
+
+        // HTTP 401 -> .unauthorized with redacted key
+        let unauthEnv = try makeAdapter(mode: .bufferAPI)
+        unauthEnv.transport.enqueue(
+            statusCode: 401,
+            bodyString: #"{"error":"Unauthorized key \#(Self.sampleBufferAPIKey)"}"#
+        )
+        do {
+            _ = try await unauthEnv.adapter.send(payload: CapturePayload(text: "Auth fail"))
+            Issue.record("Expected unauthorized")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleBufferAPIKey))
+        }
+
+        // GraphQL MutationError union -> .serverError with sanitized message
+        let mutationErrEnv = try makeAdapter(mode: .bufferAPI)
+        mutationErrEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "data": {
+                "createPost": {
+                  "__typename": "MutationError",
+                  "message": "Text exceeds 280 characters for Bearer \(Self.sampleBufferAPIKey)"
+                }
+              }
+            }
+            """
+        )
+        do {
+            _ = try await mutationErrEnv.adapter.send(payload: CapturePayload(text: "Too long"))
+            Issue.record("Expected serverError for MutationError")
+        } catch let error as AdapterError {
+            guard case let .serverError(_, bodySnippet) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(bodySnippet.contains("Text exceeds 280 characters"))
+            #expect(!bodySnippet.contains(Self.sampleBufferAPIKey))
+        }
+
+        // GraphQL top-level errors with UNAUTHENTICATED -> .unauthorized
+        let gqlAuthErrEnv = try makeAdapter(mode: .bufferAPI)
+        gqlAuthErrEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "errors": [
+                {
+                  "message": "Invalid API token \(Self.sampleBufferAPIKey)",
+                  "extensions": { "code": "UNAUTHENTICATED" }
+                }
+              ]
+            }
+            """
+        )
+        do {
+            _ = try await gqlAuthErrEnv.adapter.send(payload: CapturePayload(text: "GQL unauth"))
+            Issue.record("Expected unauthorized for UNAUTHENTICATED GraphQL error")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleBufferAPIKey))
+        }
+    }
+
+    // MARK: - TC-X-14: Buffer 带图图床转链、无图床降级警告与纯图拦截
+
+    @Test("TC-X-14: Buffer uploads via MediaHosting when configured, warns when unconfigured with text, and blocks image-only without MediaHosting")
+    func bufferImageHandlingAndConcurrentIsolation() async throws {
+        let tempDir = try TestTempDirectory(prefix: "buffer-media")
+        defer { tempDir.cleanup() }
+        let img1 = try createTempImage(in: tempDir, name: "buf-1.png", bytes: [0x01, 0x02])
+        let img2 = try createTempImage(in: tempDir, name: "buf-2.png", bytes: [0x03, 0x04])
+
+        // 1. MediaHosting configured -> uploads images and sends assets
+        let mediaHost = MockMediaHost(isConfigured: true)
+        mediaHost.enqueue(url: URL(string: "https://cdn.example.com/a.png")!)
+        mediaHost.enqueue(url: URL(string: "https://cdn.example.com/b.png")!)
+        let configuredEnv = try makeAdapter(mode: .bufferAPI, mediaHost: mediaHost)
+        #expect(configuredEnv.adapter.supportsImages == true)
+        configuredEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-img-1"}}}}"#
+        )
+
+        let mediaReceipt = try await configuredEnv.adapter.send(
+            payload: CapturePayload(text: "Buffer with images", images: [img1, img2])
+        )
+        #expect(mediaReceipt.status == .published(remoteURL: nil))
+        #expect(mediaHost.uploadedFiles.count == 2)
+
+        let bodyJSON = try decodeJSONObject(from: try #require(configuredEnv.transport.recordedRequests.first))
+        let variables = try #require(bodyJSON["variables"] as? [String: Any])
+        let input = try #require(variables["input"] as? [String: Any])
+        let assets = try #require(input["assets"] as? [[String: Any]])
+        #expect(assets.count == 2)
+        #expect((assets[0]["image"] as? [String: Any])?["url"] as? String == "https://cdn.example.com/a.png")
+        #expect((assets[1]["image"] as? [String: Any])?["url"] as? String == "https://cdn.example.com/b.png")
+
+        // 2. MediaHosting NOT configured + text + images -> degrades to text-only with .warning
+        let unconfiguredEnv = try makeAdapter(
+            mode: .bufferAPI,
+            mediaHost: MockMediaHost(isConfigured: false)
+        )
+        #expect(unconfiguredEnv.adapter.supportsImages == false)
+        unconfiguredEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-warn-1"}}}}"#
+        )
+
+        let warnReceipt = try await unconfiguredEnv.adapter.send(
+            payload: CapturePayload(text: "Text still goes out", images: [img1])
+        )
+        guard case let .warning(warningMessage) = warnReceipt.status else {
+            Issue.record("Expected .warning receipt when MediaHosting is unconfigured, got \(warnReceipt.status)")
+            return
+        }
+        #expect(!warningMessage.isEmpty)
+        let degradedJSON = try decodeJSONObject(from: try #require(unconfiguredEnv.transport.recordedRequests.first))
+        let degradedVars = try #require(degradedJSON["variables"] as? [String: Any])
+        let degradedInput = try #require(degradedVars["input"] as? [String: Any])
+        #expect(degradedInput["text"] as? String == "Text still goes out")
+        #expect(degradedInput["assets"] == nil)
+
+        // 3. MediaHosting NOT configured + image-only -> throws mediaUploadFailed without HTTP request
+        let imageOnlyEnv = try makeAdapter(
+            mode: .bufferAPI,
+            mediaHost: MockMediaHost(isConfigured: false)
+        )
+        do {
+            _ = try await imageOnlyEnv.adapter.send(payload: CapturePayload(text: "  ", images: [img1]))
+            Issue.record("Expected AdapterError.mediaUploadFailed for image-only without MediaHosting")
+        } catch let error as AdapterError {
+            guard case .mediaUploadFailed = error else {
+                Issue.record("Expected mediaUploadFailed, got \(error)")
+                return
+            }
+        }
+        #expect(imageOnlyEnv.transport.recordedRequests.isEmpty)
+
+        // 4. Multi-destination concurrent isolation with PublishCoordinator:
+        //    Typefully succeeds while Buffer fails -> only Buffer stays in RetryQueueStore
+        let rootDir = try TestTempDirectory(prefix: "coord-x-isolation")
+        defer { rootDir.cleanup() }
+        let retryStore = RetryQueueStore(directoryURL: try rootDir.subdirectory("app-support"))
+        let tempMediaStore = TempMediaStore(
+            tmpDirectory: try rootDir.subdirectory("tmp-media"),
+            retryDirectory: try rootDir.subdirectory("retry-media")
+        )
+        let coordinator = PublishCoordinator(retryQueueStore: retryStore, tempMediaStore: tempMediaStore)
+
+        let typefullyDest = makeConfig(name: "X-Typefully", mode: .typefullyAPI)
+        let bufferDest = makeConfig(name: "X-Buffer", mode: .bufferAPI)
+        let sharedTransport = MockHTTPTransport { request in
+            if request.url?.host == "api.typefully.com" {
+                return HTTPResponseData(
+                    statusCode: 201,
+                    body: Data(#"{"id":"d1","share_url":"https://typefully.com/share/ok"}"#.utf8)
+                )
+            }
+            return HTTPResponseData(
+                statusCode: 500,
+                body: Data(#"{"error":"Buffer temporary failure"}"#.utf8)
+            )
+        }
+        let sharedKeychain = InMemoryKeychainStore()
+        try sharedKeychain.set(Self.sampleTypefullyAPIKey, forKey: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey)
+        try sharedKeychain.set(Self.sampleBufferAPIKey, forKey: XDestinationSettings.defaultBufferAPIKeyKeychainKey)
+
+        let registry = AdapterRegistry(
+            dependencies: AdapterDependencies(
+                keychain: sharedKeychain,
+                httpTransport: sharedTransport,
+                clipboard: MockClipboardService(),
+                workspace: MockWorkspaceOpener(),
+                mediaHost: mediaHost
+            )
+        )
+        let typefullyAdapter = try #require(registry.makeAdapter(for: typefullyDest))
+        let bufferAdapter = try #require(registry.makeAdapter(for: bufferDest))
+        #expect(bufferAdapter.supportsImages == true)
+        await coordinator.replaceAdapters([typefullyAdapter, bufferAdapter])
+
+        let summary = try await coordinator.publish(
+            payload: CapturePayload(text: "Concurrent dispatch test"),
+            destinationIDs: [typefullyDest.id, bufferDest.id]
+        )
+        if case .success = summary.results[typefullyDest.id] {
+            // Expected
+        } else {
+            Issue.record("Expected Typefully destination to succeed, got \(String(describing: summary.results[typefullyDest.id]))")
+        }
+        if case .failure = summary.results[bufferDest.id] {
+            // Expected
+        } else {
+            Issue.record("Expected Buffer destination to fail, got \(String(describing: summary.results[bufferDest.id]))")
+        }
+        let pending = try #require(summary.pendingRetryItem)
+        #expect(pending.failedDestinations.map(\.destinationID) == [bufferDest.id])
     }
 }
 

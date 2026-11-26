@@ -6,7 +6,7 @@ public enum DestinationKind: String, Codable, CaseIterable, Sendable {
     case markdown
     /// flomo Webhook 写入。
     case flomo
-    /// X（OAuth 2.0 PKCE 或网页 Intent 兜底）。
+    /// X（OAuth 2.0 PKCE、Typefully API、Buffer API 或网页 Intent 兜底）。
     case x
     /// 即刻半自动（剪贴板 + 网页跳转）。
     case jike
@@ -177,9 +177,42 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
     public enum Mode: String, Codable, CaseIterable, Sendable {
         /// BYOK：OAuth 2.0 PKCE + X API v2。
         case oauth2PKCE
+        /// Typefully API v2（Social Set + Drafts API）。
+        case typefullyAPI
+        /// Buffer GraphQL API（Channel + createPost）。
+        case bufferAPI
         /// 零 Key 网页 Intent 兜底模式。
         case webIntent
     }
+
+    /// Typefully 发布时机策略。
+    public enum TypefullyPublishMode: String, Codable, CaseIterable, Sendable {
+        /// 立即发布（`publish_at: "now"`）。
+        case now
+        /// 加入队列下一个空闲槽位（`publish_at: "next-free-slot"`）。
+        case nextFreeSlot = "next-free-slot"
+        /// 仅保存为草稿（不传 `publish_at`）。
+        case draft
+    }
+
+    /// Buffer 发布时机策略（对应 GraphQL `ShareMode`）。
+    public enum BufferPublishMode: String, Codable, CaseIterable, Sendable {
+        /// 立即发布（`shareNow`）。
+        case shareNow
+        /// 加入队列末尾（`addToQueue`）。
+        case addToQueue
+        /// 作为队列下一条发布（`shareNext`）。
+        case shareNext
+    }
+
+    /// OAuth 2.0 默认回调 URI。
+    public static let defaultOAuthRedirectURI = "quickroute://oauth/x"
+
+    /// Keychain 中保存 Typefully API Key 的默认键名。
+    public static let defaultTypefullyAPIKeyKeychainKey = "quickroute.x.typefully.api_key"
+
+    /// Keychain 中保存 Buffer API Key 的默认键名。
+    public static let defaultBufferAPIKeyKeychainKey = "quickroute.x.buffer.api_key"
 
     /// 用户的 X 开发者应用 Client ID（BYOK 模式必填）。
     public var clientID: String
@@ -190,15 +223,84 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
     /// OAuth 2.0 回调 URI。
     public var oauthRedirectURI: String
 
+    /// Typefully 目标 Social Set ID（Typefully 模式必填）。
+    public var typefullySocialSetID: String
+
+    /// Typefully 发布时机策略。
+    public var typefullyPublishMode: TypefullyPublishMode
+
+    /// Keychain 中保存 Typefully API Key 的引用键名（绝不明文持久化密钥）。
+    public var typefullyAPIKeyKeychainKey: String
+
+    /// Buffer 目标 X Channel ID（Buffer 模式必填）。
+    public var bufferChannelID: String
+
+    /// Buffer 发布时机策略。
+    public var bufferPublishMode: BufferPublishMode
+
+    /// Keychain 中保存 Buffer API Key 的引用键名（绝不明文持久化密钥）。
+    public var bufferAPIKeyKeychainKey: String
+
+    private enum CodingKeys: String, CodingKey {
+        case clientID
+        case mode
+        case oauthRedirectURI
+        case typefullySocialSetID
+        case typefullyPublishMode
+        case typefullyAPIKeyKeychainKey
+        case bufferChannelID
+        case bufferPublishMode
+        case bufferAPIKeyKeychainKey
+    }
+
     /// 创建 X 出口配置。
     public init(
         clientID: String = "",
         mode: Mode = .webIntent,
-        oauthRedirectURI: String = "quickroute://oauth/x"
+        oauthRedirectURI: String = XDestinationSettings.defaultOAuthRedirectURI,
+        typefullySocialSetID: String = "",
+        typefullyPublishMode: TypefullyPublishMode = .now,
+        typefullyAPIKeyKeychainKey: String = XDestinationSettings.defaultTypefullyAPIKeyKeychainKey,
+        bufferChannelID: String = "",
+        bufferPublishMode: BufferPublishMode = .shareNow,
+        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey
     ) {
         self.clientID = clientID
         self.mode = mode
         self.oauthRedirectURI = oauthRedirectURI
+        self.typefullySocialSetID = typefullySocialSetID
+        self.typefullyPublishMode = typefullyPublishMode
+        self.typefullyAPIKeyKeychainKey = typefullyAPIKeyKeychainKey
+        self.bufferChannelID = bufferChannelID
+        self.bufferPublishMode = bufferPublishMode
+        self.bufferAPIKeyKeychainKey = bufferAPIKeyKeychainKey
+    }
+
+    /// 向后兼容解码：旧版配置缺少 Typefully/Buffer 字段时自动补全默认值。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.clientID = try container.decodeIfPresent(String.self, forKey: .clientID) ?? ""
+        self.mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? .webIntent
+        self.oauthRedirectURI = try container.decodeIfPresent(String.self, forKey: .oauthRedirectURI)
+            ?? Self.defaultOAuthRedirectURI
+        self.typefullySocialSetID = try container.decodeIfPresent(String.self, forKey: .typefullySocialSetID) ?? ""
+        self.typefullyPublishMode = try container.decodeIfPresent(
+            TypefullyPublishMode.self,
+            forKey: .typefullyPublishMode
+        ) ?? .now
+        self.typefullyAPIKeyKeychainKey = try container.decodeIfPresent(
+            String.self,
+            forKey: .typefullyAPIKeyKeychainKey
+        ) ?? Self.defaultTypefullyAPIKeyKeychainKey
+        self.bufferChannelID = try container.decodeIfPresent(String.self, forKey: .bufferChannelID) ?? ""
+        self.bufferPublishMode = try container.decodeIfPresent(
+            BufferPublishMode.self,
+            forKey: .bufferPublishMode
+        ) ?? .shareNow
+        self.bufferAPIKeyKeychainKey = try container.decodeIfPresent(
+            String.self,
+            forKey: .bufferAPIKeyKeychainKey
+        ) ?? Self.defaultBufferAPIKeyKeychainKey
     }
 }
 
