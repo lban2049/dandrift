@@ -53,12 +53,12 @@ public struct FlomoAdapter: DestinationAdapter, Sendable {
         config.isPublicChannel
     }
 
-    /// 仅当配置为 `.uploadToMediaHost` 且外部图床已就绪时支持图片转链发送。
+    /// 只要注入的 `MediaHosting` 已就绪即支持先传图床再拼入 Markdown 图片链接发送。
     public var supportsImages: Bool {
-        guard case let .flomo(settings) = config.settings else {
+        guard config.kind == .flomo, case .flomo = config.settings else {
             return false
         }
-        return settings.imageFallbackMode == .uploadToMediaHost && mediaHost.isConfigured
+        return mediaHost.isConfigured
     }
 
     /// 创建一个 flomo 出口适配器实例。
@@ -91,10 +91,10 @@ public struct FlomoAdapter: DestinationAdapter, Sendable {
     public func testConnection() async throws -> String {
         let resolved = try resolveConfiguration()
         let host = resolved.webhookURL.host ?? "flomo"
-        if resolved.settings.imageFallbackMode == .uploadToMediaHost && !mediaHost.isConfigured {
+        if !mediaHost.isConfigured {
             return "flomo Webhook 配置有效（主机：\(host)，外部图床未配置，带图将降级仅发文字）。"
         }
-        return "flomo Webhook 配置有效（主机：\(host)）。"
+        return "flomo Webhook 配置有效（主机：\(host)，已接入外部图床支持发图）。"
     }
 
     /// 将捕捉载荷发送至 flomo Webhook 并返回发送回执。
@@ -157,7 +157,7 @@ public struct FlomoAdapter: DestinationAdapter, Sendable {
             return (payload.text, nil)
         }
 
-        if resolved.settings.imageFallbackMode == .uploadToMediaHost && mediaHost.isConfigured {
+        if mediaHost.isConfigured {
             var markdownLinks: [String] = []
             markdownLinks.reserveCapacity(payload.images.count)
 

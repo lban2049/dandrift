@@ -190,13 +190,13 @@ struct FlomoAdapterTests {
         #expect(env.transport.recordedRequests.isEmpty)
     }
 
-    // MARK: - TC-FLOMO-03: 带图 P0 降级提示
+    // MARK: - TC-FLOMO-03: 带图未配置图床降级提示
 
-    @Test("TC-FLOMO-03: Sends text with .warning receipt in textOnlyWithNotice mode when images are present")
-    func sendWithImagesInTextOnlyFallbackMode() async throws {
+    @Test("TC-FLOMO-03: Falls back to text-only with .warning receipt when mediaHost is unconfigured")
+    func sendWithImagesWhenMediaHostUnconfigured() async throws {
         let env = try makeAdapter(
             imageFallbackMode: .textOnlyWithNotice,
-            mediaHost: MockMediaHost(isConfigured: true)
+            mediaHost: MockMediaHost(isConfigured: false)
         )
         #expect(env.adapter.supportsImages == false)
         env.transport.enqueue(statusCode: 200, bodyString: #"{"code": 0, "message": "已记录"}"#)
@@ -222,32 +222,19 @@ struct FlomoAdapterTests {
         #expect(!message.isEmpty)
         #expect(message.contains("文字"))
         #expect(message.contains("图片"))
-    }
 
-    @Test("TC-FLOMO-03: Falls back to .warning receipt when uploadToMediaHost is selected but mediaHost is unconfigured")
-    func sendWithImagesWhenMediaHostUnconfigured() async throws {
-        let env = try makeAdapter(
+        // Even if imageFallbackMode is .uploadToMediaHost, unconfigured mediaHost still falls back to .warning
+        let env2 = try makeAdapter(
             imageFallbackMode: .uploadToMediaHost,
             mediaHost: MockMediaHost(isConfigured: false)
         )
-        #expect(env.adapter.supportsImages == false)
-        env.transport.enqueue(statusCode: 200, bodyString: #"{"code": 0, "message": "已记录"}"#)
-
-        let payload = CapturePayload(
-            text: "未配置图床时的文字内容",
-            images: [
-                AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-test-only.png"), mimeType: "image/png")
-            ]
-        )
-        let receipt = try await env.adapter.send(payload: payload)
-
-        #expect(env.mediaHost.uploadedFiles.isEmpty)
-        #expect(env.transport.recordedRequests.count == 1)
-        guard case let .warning(message) = receipt.status else {
-            Issue.record("Expected .warning status when mediaHost is not configured, got \(receipt.status)")
+        #expect(env2.adapter.supportsImages == false)
+        env2.transport.enqueue(statusCode: 200, bodyString: #"{"code": 0, "message": "已记录"}"#)
+        let receipt2 = try await env2.adapter.send(payload: payload)
+        guard case .warning = receipt2.status else {
+            Issue.record("Expected .warning when mediaHost is unconfigured")
             return
         }
-        #expect(message.contains("文字"))
     }
 
     @Test("TC-FLOMO-03: Throws explicit AdapterError for image-only payload when images cannot be uploaded")
@@ -277,9 +264,9 @@ struct FlomoAdapterTests {
         #expect(env.transport.recordedRequests.isEmpty)
     }
 
-    // MARK: - TC-FLOMO-04: 带图接图床协议转链
+    // MARK: - TC-FLOMO-04: 带图自动走图床协议转链
 
-    @Test("TC-FLOMO-04: Uploads images to MediaHosting and appends Markdown image links to content")
+    @Test("TC-FLOMO-04: Automatically uploads images to MediaHosting when configured and appends Markdown links")
     func sendWithImagesUploadedToMediaHost() async throws {
         let mediaHost = MockMediaHost(isConfigured: true)
         let firstURL = try #require(URL(string: "https://cdn.example.com/media/img-1.png"))
@@ -287,8 +274,9 @@ struct FlomoAdapterTests {
         mediaHost.enqueue(url: firstURL)
         mediaHost.enqueue(url: secondURL)
 
+        // Default FlomoDestinationSettings() must automatically use configured mediaHost without requiring extra mode switch
         let env = try makeAdapter(
-            imageFallbackMode: .uploadToMediaHost,
+            imageFallbackMode: .textOnlyWithNotice,
             mediaHost: mediaHost
         )
         #expect(env.adapter.supportsImages == true)

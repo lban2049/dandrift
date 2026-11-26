@@ -19,6 +19,7 @@ struct SystemWorkspaceOpener: WorkspaceOpening {
 /// `P5` 设置窗口单层导航目标。
 enum SettingsSelection: Hashable {
     case general
+    case mediaHosting
     case permissionsAndAbout
     case destination(UUID)
 }
@@ -39,12 +40,13 @@ final class AppController {
     let clipboardService: ClipboardService
     let workspaceOpener: SystemWorkspaceOpener
     let permissionManager: PermissionManager
-    let adapterRegistry: AdapterRegistry
+    private(set) var adapterRegistry: AdapterRegistry
     let coordinator: PublishCoordinator
     let panelState: CapturePanelState
 
     private(set) var appSettings: AppSettings
     private(set) var destinations: [DestinationConfig]
+    private(set) var isMediaHostConfigured: Bool = false
     private(set) var storedRetryCount: Int = 0
     private(set) var pendingRetryItems: [PendingRetryItem] = []
     private(set) var activePendingRetryItem: PendingRetryItem?
@@ -104,12 +106,19 @@ final class AppController {
         let clipboardService = ClipboardService()
         let workspaceOpener = SystemWorkspaceOpener()
         let initialSettings = AppSettings()
+        let initialMediaHost = R2MediaHost(
+            settings: initialSettings.mediaHosting,
+            keychain: keychain,
+            httpTransport: httpTransport
+        )
+        let initialMediaHostReady = initialMediaHost.isConfigured
 
         let dependencies = AdapterDependencies(
             keychain: keychain,
             httpTransport: httpTransport,
             clipboard: clipboardService,
-            workspace: workspaceOpener
+            workspace: workspaceOpener,
+            mediaHost: initialMediaHost
         )
         let adapterRegistry = AdapterRegistry(dependencies: dependencies)
         let coordinator = PublishCoordinator(
@@ -132,10 +141,12 @@ final class AppController {
         self.coordinator = coordinator
         self.appSettings = initialSettings
         self.destinations = []
+        self.isMediaHostConfigured = initialMediaHostReady
         self.panelState = CapturePanelState(
             destinations: [],
             settings: initialSettings,
-            retryQueueStore: retryQueueStore
+            retryQueueStore: retryQueueStore,
+            isMediaHostConfigured: initialMediaHostReady
         )
     }
 
@@ -331,9 +342,50 @@ final class AppController {
         mutate(&updated)
         appSettings = updated
         if case .editing = panelState.phase {
-            panelState.beginNewSession(destinations: destinations, settings: updated)
+            panelState.beginNewSession(
+                destinations: destinations,
+                settings: updated,
+                isMediaHostConfigured: isMediaHostConfigured
+            )
         }
         persistSettingsAsync(updated)
+    }
+
+    /// 保存 Cloudflare R2 图床配置及 Keychain 凭据，并立即重建共享 `AdapterDependencies` 与适配器实例。
+    func saveMediaHostingConfiguration(
+        _ mediaSettings: MediaHostingSettings,
+        accessKeyID: String,
+        secretAccessKey: String
+    ) async throws {
+        try saveKeychainSecret(
+            accessKeyID.trimmingCharacters(in: .whitespacesAndNewlines),
+            forKey: mediaSettings.accessKeyIDKeychainKey
+        )
+        try saveKeychainSecret(
+            secretAccessKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            forKey: mediaSettings.secretAccessKeyKeychainKey
+        )
+
+        var updated = appSettings
+        updated.mediaHosting = mediaSettings
+        appSettings = updated
+        try await configStore.saveSettings(updated)
+        await refreshMediaHostAndAdapters()
+    }
+
+    /// 保存当前 R2 图床配置与凭据后执行轻量上传测试，返回脱敏后的诊断摘要。
+    func testMediaHostingConnection(
+        _ mediaSettings: MediaHostingSettings,
+        accessKeyID: String,
+        secretAccessKey: String
+    ) async throws -> String {
+        try await saveMediaHostingConfiguration(
+            mediaSettings,
+            accessKeyID: accessKeyID,
+            secretAccessKey: secretAccessKey
+        )
+        let host = makeR2MediaHost(for: appSettings.mediaHosting)
+        return try await host.testConnection()
     }
 
     // MARK: - Destination Configuration & Keychain
@@ -858,13 +910,13 @@ final class AppController {
             return $0.sortOrder < $1.sortOrder
         }
 
-        let adapters = adapterRegistry.makeAdapters(for: self.destinations, enabledOnly: false)
-        await coordinator.replaceAdapters(adapters)
+        await refreshMediaHostAndAdapters()
         await refreshRetryQueue()
 
         self.panelState.beginNewSession(
             destinations: self.destinations,
-            settings: loadedConfig.settings
+            settings: loadedConfig.settings,
+            isMediaHostConfigured: self.isMediaHostConfigured
         )
         await self.panelState.restoreDraft()
 
@@ -1117,12 +1169,42 @@ final class AppController {
         }
 
         self.destinations = sanitized
-        let adapters = adapterRegistry.makeAdapters(for: sanitized, enabledOnly: false)
-        await coordinator.replaceAdapters(adapters)
+        await refreshMediaHostAndAdapters()
 
         if case .editing = panelState.phase {
-            panelState.beginNewSession(destinations: sanitized, settings: appSettings)
+            panelState.beginNewSession(
+                destinations: sanitized,
+                settings: appSettings,
+                isMediaHostConfigured: isMediaHostConfigured
+            )
         }
+    }
+
+    private func makeR2MediaHost(for settings: MediaHostingSettings) -> R2MediaHost {
+        R2MediaHost(
+            settings: settings,
+            keychain: keychainStore,
+            httpTransport: httpTransport
+        )
+    }
+
+    private func refreshMediaHostAndAdapters() async {
+        let mediaHost = makeR2MediaHost(for: appSettings.mediaHosting)
+        let configured = mediaHost.isConfigured
+        let dependencies = AdapterDependencies(
+            keychain: keychainStore,
+            httpTransport: httpTransport,
+            clipboard: clipboardService,
+            workspace: workspaceOpener,
+            mediaHost: mediaHost
+        )
+        let newRegistry = AdapterRegistry(dependencies: dependencies)
+        self.adapterRegistry = newRegistry
+        self.isMediaHostConfigured = configured
+        self.panelState.setMediaHostConfigured(configured)
+
+        let adapters = newRegistry.makeAdapters(for: destinations, enabledOnly: false)
+        await coordinator.replaceAdapters(adapters)
     }
 
     private func reindexedSortOrders(_ list: [DestinationConfig]) -> [DestinationConfig] {

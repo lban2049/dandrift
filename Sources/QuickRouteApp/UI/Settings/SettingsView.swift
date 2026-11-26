@@ -61,6 +61,11 @@ struct SettingsView: View {
                             systemImage: "gearshape"
                         )
                         sidebarNavButton(
+                            item: .mediaHosting,
+                            title: "图床与媒体",
+                            systemImage: "photo.on.rectangle.angled"
+                        )
+                        sidebarNavButton(
                             item: .permissionsAndAbout,
                             title: "权限与关于",
                             systemImage: "lock.shield"
@@ -316,6 +321,8 @@ struct SettingsView: View {
         switch selection {
         case .general:
             generalPane
+        case .mediaHosting:
+            MediaHostingEditor(controller: controller)
         case .permissionsAndAbout:
             permissionsAndAboutPane
         case let .destination(id):

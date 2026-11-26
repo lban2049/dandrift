@@ -388,7 +388,11 @@ struct FlomoDestinationEditor: View {
                     }
                 }
 
-                Text("官方 Webhook 仅支持纯文本，带图时将仅发送文字")
+                Text(
+                    controller.isMediaHostConfigured
+                        ? "已配置全局 Cloudflare R2 图床，带图发送时将自动上传并附带 Markdown 图片链接"
+                        : "未配置图床，带图发送时将降级仅发送文字（可在「图床与媒体」配置 R2）"
+                )
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
 
@@ -1543,7 +1547,11 @@ struct XDestinationEditor: View {
                 }
             }
 
-            Text("API Key 仅保存在 macOS Keychain；Buffer 仅支持公开 HTTPS 图片 URL，未配置图床时带图正文将降级仅发文字并提示。")
+            Text(
+                controller.isMediaHostConfigured
+                    ? "API Key 仅保存在 macOS Keychain；已接入全局 Cloudflare R2 图床，Buffer 带图将自动上传并附带公开 HTTPS 图片链接。"
+                    : "API Key 仅保存在 macOS Keychain；Buffer 仅支持公开 HTTPS 图片 URL，未配置图床时带图正文将降级仅发文字并提示（可在「图床与媒体」配置 R2）。"
+            )
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
         }

@@ -704,6 +704,97 @@ struct CustomWebhookTemplateTests {
         #expect(json["tags"] as? [String] == ["tag1"])
     }
 
+    // MARK: - TC-WH-08: Reuse global MediaHosting when two-step upload is disabled
+
+    @Test("TC-WH-08: Reuses global MediaHosting when mediaUploadStep is disabled, and aborts main request on upload failure")
+    func reusesGlobalMediaHostingWhenTwoStepDisabled() async throws {
+        let tempDir = try TestTempDirectory(prefix: "webhook-global-media")
+        defer { tempDir.cleanup() }
+        let img1URL = tempDir.fileURL(named: "g1.png")
+        let img2URL = tempDir.fileURL(named: "g2.jpg")
+        try Data([0x89, 0x50]).write(to: img1URL)
+        try Data([0xFF, 0xD8]).write(to: img2URL)
+
+        let mediaHost = MockMediaHost(isConfigured: true)
+        mediaHost.enqueue(url: try #require(URL(string: "https://img.example.com/r2/g1.png")))
+        mediaHost.enqueue(url: try #require(URL(string: "https://img.example.com/r2/g2.jpg")))
+
+        let transport = MockHTTPTransport()
+        transport.enqueue(statusCode: 200, bodyString: #"{"ok":true}"#)
+
+        let adapter = CustomWebhookAdapter(
+            displayName: "个人站",
+            settings: CustomWebhookSettings(
+                method: .post,
+                endpointURL: "https://api.example.com/api/v1/notes",
+                mediaUploadStep: CustomWebhookSettings.MediaUploadStep(isEnabled: false),
+                bodyTemplate: #"{"text":{{text_json}},"images":{{image_urls_json_array}},"cover":{{first_image_url_json}}}"#
+            ),
+            keychain: InMemoryKeychainStore(),
+            httpTransport: transport,
+            mediaHost: mediaHost,
+            dateProvider: FixedDateProvider()
+        )
+        #expect(adapter.supportsImages == true)
+
+        let payload = CapturePayload(
+            text: "使用全局图床",
+            images: [
+                AttachmentImage(localURL: img1URL, mimeType: "image/png"),
+                AttachmentImage(localURL: img2URL, mimeType: "image/jpeg")
+            ]
+        )
+        let receipt = try await adapter.send(payload: payload)
+        #expect(receipt.status == .published(remoteURL: nil))
+        #expect(mediaHost.uploadedFiles.count == 2)
+        #expect(transport.recordedRequests.count == 1)
+
+        let mainBody = try #require(transport.recordedRequests.first?.httpBody)
+        let json = try #require(try JSONSerialization.jsonObject(with: mainBody) as? [String: Any])
+        #expect(json["images"] as? [String] == [
+            "https://img.example.com/r2/g1.png",
+            "https://img.example.com/r2/g2.jpg"
+        ])
+        #expect(json["cover"] as? String == "https://img.example.com/r2/g1.png")
+
+        // When mediaHost upload fails, main HTTP request must be aborted
+        let failingHost = MockMediaHost(isConfigured: true)
+        failingHost.enqueue(error: AdapterError.mediaUploadFailed(reason: "R2 unavailable"))
+        let failingTransport = MockHTTPTransport()
+        let failingAdapter = CustomWebhookAdapter(
+            displayName: "个人站",
+            settings: CustomWebhookSettings(
+                method: .post,
+                endpointURL: "https://api.example.com/api/v1/notes",
+                mediaUploadStep: CustomWebhookSettings.MediaUploadStep(isEnabled: false),
+                bodyTemplate: #"{"text":{{text_json}},"images":{{image_urls_json_array}}}"#
+            ),
+            keychain: InMemoryKeychainStore(),
+            httpTransport: failingTransport,
+            mediaHost: failingHost,
+            dateProvider: FixedDateProvider()
+        )
+        await #expect(throws: AdapterError.mediaUploadFailed(reason: "R2 unavailable")) {
+            _ = try await failingAdapter.send(payload: payload)
+        }
+        #expect(failingTransport.recordedRequests.isEmpty)
+
+        // When unconfigured and two-step disabled, supportsImages is false
+        let unconfiguredAdapter = CustomWebhookAdapter(
+            displayName: "个人站",
+            settings: CustomWebhookSettings(
+                method: .post,
+                endpointURL: "https://api.example.com/api/v1/notes",
+                mediaUploadStep: CustomWebhookSettings.MediaUploadStep(isEnabled: false)
+            ),
+            keychain: InMemoryKeychainStore(),
+            httpTransport: MockHTTPTransport(),
+            mediaHost: MockMediaHost(isConfigured: false),
+            dateProvider: FixedDateProvider()
+        )
+        #expect(unconfiguredAdapter.supportsImages == false)
+    }
+
     // MARK: - Helpers
 
     private func makeAdapter(

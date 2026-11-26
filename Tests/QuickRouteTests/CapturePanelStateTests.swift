@@ -327,14 +327,127 @@ struct CapturePanelStateTests {
         state.handleClickOutside()
         #expect(state.isClosed == false)
 
-        // flomo notice appears when flomo selected with images
+        // Degraded destination notice includes flomo when selected with images and media host unconfigured
         state.toggleDestination(id: dests.flomo.id)
-        #expect(state.shouldShowFlomoImageNotice == true)
+        #expect(state.imageDegradedDestinationNames == ["flomo"])
 
         // Stash to queue clears draft recovery and closes
         await state.stashToQueueAndClose()
         #expect(state.isClosed == true)
         #expect(state.hasContent == false)
         #expect(try await retryStore.loadDraft() == nil)
+    }
+
+    // MARK: - TC-UI-08: Unified image degradation destination notice
+
+    @Test("TC-UI-08: Collects degraded destination names only when images exist and global media host is unconfigured")
+    func unifiedImageDegradationDestinationNames() {
+        let markdown = DestinationConfig(
+            kind: .markdown,
+            name: "Markdown",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 0,
+            settings: .markdown(MarkdownDestinationSettings(rootDirectoryPath: "/tmp/quickroute-vault"))
+        )
+        let flomo = DestinationConfig(
+            kind: .flomo,
+            name: "flomo",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 1,
+            settings: .flomo(FlomoDestinationSettings())
+        )
+        let xBuffer = DestinationConfig(
+            kind: .x,
+            name: "X (Buffer)",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 2,
+            settings: .x(XDestinationSettings(mode: .bufferAPI, bufferChannelID: "ch_1"))
+        )
+        let xIntent = DestinationConfig(
+            kind: .x,
+            name: "X (Intent)",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 3,
+            settings: .x(XDestinationSettings(mode: .webIntent))
+        )
+        let jike = DestinationConfig(
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 4,
+            settings: .jike(JikeDestinationSettings())
+        )
+        let webhookNoMediaStep = DestinationConfig(
+            kind: .customWebhook,
+            name: "个人站",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 5,
+            settings: .customWebhook(
+                CustomWebhookSettings(
+                    endpointURL: "https://api.example.com/v1/notes",
+                    mediaUploadStep: CustomWebhookSettings.MediaUploadStep(isEnabled: false)
+                )
+            )
+        )
+        let webhookWithTwoStep = DestinationConfig(
+            kind: .customWebhook,
+            name: "Memos",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 6,
+            settings: .customWebhook(
+                CustomWebhookSettings(
+                    endpointURL: "https://api.example.com/v1/memos",
+                    mediaUploadStep: CustomWebhookSettings.MediaUploadStep(
+                        isEnabled: true,
+                        endpointURL: "https://api.example.com/v1/upload"
+                    )
+                )
+            )
+        )
+
+        let allDestinations = [
+            markdown, flomo, xBuffer, xIntent, jike, webhookNoMediaStep, webhookWithTwoStep
+        ]
+        let state = CapturePanelState(
+            destinations: allDestinations,
+            settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false),
+            isMediaHostConfigured: false
+        )
+
+        // Select all destinations
+        for dest in allDestinations {
+            state.toggleDestination(id: dest.id)
+        }
+
+        // 1. No images -> no degradation notice
+        #expect(state.imageDegradedDestinationNames.isEmpty)
+
+        // 2. Add image -> only flomo, X (Buffer), and webhook without two-step upload appear in sortOrder
+        let image = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-degrade.png"), mimeType: "image/png")
+        #expect(state.addImage(image) == true)
+        #expect(state.imageDegradedDestinationNames == ["flomo", "X (Buffer)", "个人站"])
+
+        // 3. Deselect X (Buffer) -> removed from notice
+        state.toggleDestination(id: xBuffer.id)
+        #expect(state.imageDegradedDestinationNames == ["flomo", "个人站"])
+
+        // 4. Mark global media host as configured -> clears notice immediately
+        state.setMediaHostConfigured(true)
+        #expect(state.imageDegradedDestinationNames.isEmpty)
+
+        // 5. Disable global media host again -> notice returns
+        state.setMediaHostConfigured(false)
+        #expect(state.imageDegradedDestinationNames == ["flomo", "个人站"])
+
+        // 6. Remove image -> notice clears
+        state.removeImage(id: image.id)
+        #expect(state.imageDegradedDestinationNames.isEmpty)
     }
 }

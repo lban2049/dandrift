@@ -38,11 +38,12 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
 
     private let keychain: any KeychainStoring
     private let httpTransport: any HTTPTransport
+    private let mediaHost: any MediaHosting
     private let dateProvider: any DateProviding
 
-    /// 当前配置是否开启了两步媒体上传能力。
+    /// 当前配置是否支持图片上传（独立两步上传已开启，或全局外部图床已就绪）。
     public var supportsImages: Bool {
-        settings.mediaUploadStep.isEnabled
+        settings.mediaUploadStep.isEnabled || mediaHost.isConfigured
     }
 
     /// 直接通过配置参数与依赖创建自定义 Webhook 适配器。
@@ -53,6 +54,7 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
     ///   - settings: 自定义 Webhook 具体配置。
     ///   - keychain: Keychain 凭据存储服务。
     ///   - httpTransport: HTTP 网络传输抽象。
+    ///   - mediaHost: 可选全局外部图床服务（当未开启两步上传时自动复用），默认注入 `NoopMediaHost`。
     ///   - dateProvider: 当前时间提供者。
     public init(
         id: UUID = UUID(),
@@ -61,6 +63,7 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
         settings: CustomWebhookSettings,
         keychain: any KeychainStoring,
         httpTransport: any HTTPTransport,
+        mediaHost: any MediaHosting = NoopMediaHost(),
         dateProvider: any DateProviding = SystemDateProvider()
     ) {
         self.id = id
@@ -69,6 +72,7 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
         self.settings = settings
         self.keychain = keychain
         self.httpTransport = httpTransport
+        self.mediaHost = mediaHost
         self.dateProvider = dateProvider
     }
 
@@ -77,6 +81,7 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
         config: DestinationConfig,
         keychain: any KeychainStoring,
         httpTransport: any HTTPTransport,
+        mediaHost: any MediaHosting = NoopMediaHost(),
         dateProvider: any DateProviding = SystemDateProvider()
     ) {
         guard config.kind == .customWebhook,
@@ -92,6 +97,7 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
             settings: webhookSettings,
             keychain: keychain,
             httpTransport: httpTransport,
+            mediaHost: mediaHost,
             dateProvider: dateProvider
         )
     }
@@ -102,6 +108,7 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
             config: config,
             keychain: dependencies.keychain,
             httpTransport: dependencies.httpTransport,
+            mediaHost: dependencies.mediaHost,
             dateProvider: dependencies.dateProvider
         )
     }
@@ -176,12 +183,21 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
         let endpointURL = try Self.validatedHTTPURL(settings.endpointURL, fieldLabel: "目标 URL")
 
         let uploadedImageURLs: [String]
-        if settings.mediaUploadStep.isEnabled && !payload.images.isEmpty {
-            uploadedImageURLs = try await uploadImages(
-                payload.images,
-                headers: resolved.headers,
-                secretsToRedact: resolved.secrets
-            )
+        if !payload.images.isEmpty {
+            if settings.mediaUploadStep.isEnabled {
+                uploadedImageURLs = try await uploadImages(
+                    payload.images,
+                    headers: resolved.headers,
+                    secretsToRedact: resolved.secrets
+                )
+            } else if mediaHost.isConfigured {
+                uploadedImageURLs = try await uploadImagesViaMediaHost(
+                    payload.images,
+                    secretsToRedact: resolved.secrets
+                )
+            } else {
+                uploadedImageURLs = []
+            }
         } else {
             uploadedImageURLs = []
         }
@@ -388,6 +404,32 @@ public struct CustomWebhookAdapter: DestinationAdapter, Sendable {
             let response = try await executeRequest(request, secretsToRedact: secretsToRedact)
             let extractedURL = try Self.extractJSONString(atPath: step.responseURLPath, from: response.body)
             uploadedURLs.append(extractedURL)
+        }
+
+        return uploadedURLs
+    }
+
+    private func uploadImagesViaMediaHost(
+        _ images: [AttachmentImage],
+        secretsToRedact: [String]
+    ) async throws -> [String] {
+        var uploadedURLs: [String] = []
+        uploadedURLs.reserveCapacity(images.count)
+
+        for image in images {
+            do {
+                let remoteURL = try await mediaHost.uploadImage(at: image.localURL, mimeType: image.mimeType)
+                uploadedURLs.append(remoteURL.absoluteString)
+            } catch let error as AdapterError {
+                throw error
+            } catch {
+                let reason = Self.sanitizeAndTruncate(
+                    error.localizedDescription,
+                    redacting: secretsToRedact,
+                    maxLength: Self.maxDiagnosticBodyLength
+                )
+                throw AdapterError.mediaUploadFailed(reason: reason)
+            }
         }
 
         return uploadedURLs

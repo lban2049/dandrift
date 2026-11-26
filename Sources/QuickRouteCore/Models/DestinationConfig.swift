@@ -435,6 +435,90 @@ public struct CustomWebhookSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// 外部图床配置（首版支持 Cloudflare R2 S3 兼容协议）。
+public struct MediaHostingSettings: Codable, Equatable, Sendable {
+    /// Keychain 中保存 R2 Access Key ID 的默认键名。
+    public static let defaultAccessKeyIDKeychainKey = "quickroute.media.r2.access_key_id"
+
+    /// Keychain 中保存 R2 Secret Access Key 的默认键名。
+    public static let defaultSecretAccessKeyKeychainKey = "quickroute.media.r2.secret_access_key"
+
+    /// 是否启用 Cloudflare R2 图床。
+    public var isEnabled: Bool
+
+    /// Cloudflare R2 S3 API Endpoint（例如 `https://<account_id>.r2.cloudflarestorage.com`）。
+    public var endpointURL: String
+
+    /// R2 存储桶名称。
+    public var bucketName: String
+
+    /// 公网 HTTPS 访问基础域名（例如 `https://img.example.com`）。
+    public var publicBaseURL: String
+
+    /// 可选对象键路径前缀（例如 `quickroute/`）。
+    public var keyPrefix: String
+
+    /// 签名区域（Cloudflare R2 默认为 `auto`）。
+    public var region: String
+
+    /// Keychain 中保存 Access Key ID 的引用键名（绝不明文写入 `config.json`）。
+    public var accessKeyIDKeychainKey: String
+
+    /// Keychain 中保存 Secret Access Key 的引用键名（绝不明文写入 `config.json`）。
+    public var secretAccessKeyKeychainKey: String
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case endpointURL
+        case bucketName
+        case publicBaseURL
+        case keyPrefix
+        case region
+        case accessKeyIDKeychainKey
+        case secretAccessKeyKeychainKey
+    }
+
+    /// 创建图床配置实例。
+    public init(
+        isEnabled: Bool = false,
+        endpointURL: String = "",
+        bucketName: String = "",
+        publicBaseURL: String = "",
+        keyPrefix: String = "quickroute/",
+        region: String = "auto",
+        accessKeyIDKeychainKey: String = MediaHostingSettings.defaultAccessKeyIDKeychainKey,
+        secretAccessKeyKeychainKey: String = MediaHostingSettings.defaultSecretAccessKeyKeychainKey
+    ) {
+        self.isEnabled = isEnabled
+        self.endpointURL = endpointURL
+        self.bucketName = bucketName
+        self.publicBaseURL = publicBaseURL
+        self.keyPrefix = keyPrefix
+        self.region = region
+        self.accessKeyIDKeychainKey = accessKeyIDKeychainKey
+        self.secretAccessKeyKeychainKey = secretAccessKeyKeychainKey
+    }
+
+    /// 向后兼容解码：缺失字段时自动填充默认值。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        self.endpointURL = try container.decodeIfPresent(String.self, forKey: .endpointURL) ?? ""
+        self.bucketName = try container.decodeIfPresent(String.self, forKey: .bucketName) ?? ""
+        self.publicBaseURL = try container.decodeIfPresent(String.self, forKey: .publicBaseURL) ?? ""
+        self.keyPrefix = try container.decodeIfPresent(String.self, forKey: .keyPrefix) ?? "quickroute/"
+        self.region = try container.decodeIfPresent(String.self, forKey: .region) ?? "auto"
+        self.accessKeyIDKeychainKey = try container.decodeIfPresent(
+            String.self,
+            forKey: .accessKeyIDKeychainKey
+        ) ?? Self.defaultAccessKeyIDKeychainKey
+        self.secretAccessKeyKeychainKey = try container.decodeIfPresent(
+            String.self,
+            forKey: .secretAccessKeyKeychainKey
+        ) ?? Self.defaultSecretAccessKeyKeychainKey
+    }
+}
+
 /// 应用级通用设置与勾选记忆状态。
 public struct AppSettings: Codable, Equatable, Sendable {
     /// 是否开机自启动（默认 `false`）。
@@ -458,6 +542,20 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// 是否已完成首次启动引导（默认 `false`）。
     public var hasCompletedOnboarding: Bool
 
+    /// 全局外部图床配置（Cloudflare R2）。
+    public var mediaHosting: MediaHostingSettings
+
+    private enum CodingKeys: String, CodingKey {
+        case launchAtLogin
+        case rememberPrivateSelection
+        case resetPublicSelectionOnOpen
+        case cleanupTempMediaOnSuccess
+        case lastPrivateSelectedIDs
+        case lastPublicSelectedIDs
+        case hasCompletedOnboarding
+        case mediaHosting
+    }
+
     /// 创建应用设置实例（默认值严格对齐架构规范）。
     public init(
         launchAtLogin: Bool = false,
@@ -466,7 +564,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         cleanupTempMediaOnSuccess: Bool = true,
         lastPrivateSelectedIDs: [UUID] = [],
         lastPublicSelectedIDs: [UUID] = [],
-        hasCompletedOnboarding: Bool = false
+        hasCompletedOnboarding: Bool = false,
+        mediaHosting: MediaHostingSettings = MediaHostingSettings()
     ) {
         self.launchAtLogin = launchAtLogin
         self.rememberPrivateSelection = rememberPrivateSelection
@@ -475,5 +574,20 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastPrivateSelectedIDs = lastPrivateSelectedIDs
         self.lastPublicSelectedIDs = lastPublicSelectedIDs
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.mediaHosting = mediaHosting
+    }
+
+    /// 向后兼容解码：旧版 `config.json` 缺少 `mediaHosting` 或新增字段时自动补全默认值。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
+        self.rememberPrivateSelection = try container.decodeIfPresent(Bool.self, forKey: .rememberPrivateSelection) ?? true
+        self.resetPublicSelectionOnOpen = try container.decodeIfPresent(Bool.self, forKey: .resetPublicSelectionOnOpen) ?? true
+        self.cleanupTempMediaOnSuccess = try container.decodeIfPresent(Bool.self, forKey: .cleanupTempMediaOnSuccess) ?? true
+        self.lastPrivateSelectedIDs = try container.decodeIfPresent([UUID].self, forKey: .lastPrivateSelectedIDs) ?? []
+        self.lastPublicSelectedIDs = try container.decodeIfPresent([UUID].self, forKey: .lastPublicSelectedIDs) ?? []
+        self.hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+        self.mediaHosting = try container.decodeIfPresent(MediaHostingSettings.self, forKey: .mediaHosting)
+            ?? MediaHostingSettings()
     }
 }

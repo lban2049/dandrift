@@ -48,6 +48,9 @@ public final class CapturePanelState {
     /// 应用通用设置与勾选记忆状态。
     public private(set) var settings: AppSettings
 
+    /// 全局外部图床是否已就绪。
+    public private(set) var isMediaHostConfigured: Bool
+
     /// 当前被勾选的出口 ID 集合。
     public private(set) var selectedDestinationIDs: Set<UUID>
 
@@ -111,17 +114,25 @@ public final class CapturePanelState {
         }
     }
 
-    /// 勾选 flomo 且附带图片并处于 P0 仅发文字模式时，应显示柔和提示。
-    public var shouldShowFlomoImageNotice: Bool {
-        guard !images.isEmpty else {
-            return false
+    /// 当浮窗已附加图片且全局图床未就绪时，收集已勾选且无法携带图片的出口名称（按 `sortOrder` 排序）。
+    public var imageDegradedDestinationNames: [String] {
+        guard !images.isEmpty, !isMediaHostConfigured else {
+            return []
         }
-        return enabledDestinations.contains { destination in
-            guard selectedDestinationIDs.contains(destination.id),
-                  case let .flomo(flomoSettings) = destination.settings else {
-                return false
+        return enabledDestinations.compactMap { destination in
+            guard selectedDestinationIDs.contains(destination.id) else {
+                return nil
             }
-            return flomoSettings.imageFallbackMode == .textOnlyWithNotice
+            switch destination.settings {
+            case .flomo:
+                return destination.name
+            case let .x(xSettings):
+                return xSettings.mode == .bufferAPI ? destination.name : nil
+            case let .customWebhook(webhookSettings):
+                return webhookSettings.mediaUploadStep.isEnabled ? nil : destination.name
+            case .markdown, .jike:
+                return nil
+            }
         }
     }
 
@@ -185,13 +196,15 @@ public final class CapturePanelState {
         settings: AppSettings = AppSettings(),
         retryQueueStore: RetryQueueStore? = nil,
         dateProvider: any DateProviding = SystemDateProvider(),
-        draftDebounceDuration: Duration = .milliseconds(300)
+        draftDebounceDuration: Duration = .milliseconds(300),
+        isMediaHostConfigured: Bool = false
     ) {
         self.text = ""
         self.images = []
         self.imageLimitNotice = nil
         self.destinations = destinations
         self.settings = settings
+        self.isMediaHostConfigured = isMediaHostConfigured
         self.selectedDestinationIDs = []
         self.succeededDestinationIDs = []
         self.failedDestinationErrors = [:]
@@ -211,16 +224,25 @@ public final class CapturePanelState {
 
     // MARK: - Session & Destination Selection
 
+    /// 动态更新全局外部图床就绪状态（例如设置页保存 R2 配置后即时反映到当前浮窗）。
+    public func setMediaHostConfigured(_ configured: Bool) {
+        isMediaHostConfigured = configured
+    }
+
     /// 开启一次新的捕捉会话：重置发送状态与确认状态，并按私域记忆/公域重置策略预设出口勾选。
     public func beginNewSession(
         destinations: [DestinationConfig]? = nil,
-        settings: AppSettings? = nil
+        settings: AppSettings? = nil,
+        isMediaHostConfigured: Bool? = nil
     ) {
         if let destinations {
             self.destinations = destinations
         }
         if let settings {
             self.settings = settings
+        }
+        if let isMediaHostConfigured {
+            self.isMediaHostConfigured = isMediaHostConfigured
         }
 
         succeededDestinationIDs = []

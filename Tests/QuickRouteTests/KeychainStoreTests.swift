@@ -111,4 +111,56 @@ struct KeychainStoreTests {
         #expect(loadedWebhook.headers[2].value == publicHeaderValue)
         #expect(try await reloadedStore.resolveHeaderValue(loadedWebhook.headers[2]) == publicHeaderValue)
     }
+
+    @Test("TC-R2-05: AppSettings decodes legacy JSON without mediaHosting and never stores R2 secrets in config.json")
+    func appSettingsMediaHostingBackwardCompatibilityAndSecretIsolation() async throws {
+        // Legacy AppSettings JSON missing mediaHosting
+        let legacyJSON = """
+        {
+          "launchAtLogin": true,
+          "rememberPrivateSelection": false,
+          "resetPublicSelectionOnOpen": true,
+          "cleanupTempMediaOnSuccess": true,
+          "lastPrivateSelectedIDs": [],
+          "lastPublicSelectedIDs": [],
+          "hasCompletedOnboarding": true
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
+        #expect(decodedLegacy.launchAtLogin == true)
+        #expect(decodedLegacy.rememberPrivateSelection == false)
+        #expect(decodedLegacy.hasCompletedOnboarding == true)
+        #expect(decodedLegacy.mediaHosting == MediaHostingSettings())
+        #expect(decodedLegacy.mediaHosting.isEnabled == false)
+        #expect(decodedLegacy.mediaHosting.region == "auto")
+
+        // Save AppSettings with mediaHosting + store R2 credentials in Keychain
+        let tempDir = try TestTempDirectory(prefix: "config-r2-05")
+        defer { tempDir.cleanup() }
+        let keychain = InMemoryKeychainStore()
+        let configStore = ConfigStore(directoryURL: tempDir.url, keychain: keychain)
+
+        let r2AccessKey = "test-r2-ak-never-in-json"
+        let r2SecretKey = "test-r2-sk-never-in-json"
+        var settings = AppSettings()
+        settings.mediaHosting = MediaHostingSettings(
+            isEnabled: true,
+            endpointURL: "https://acc123.r2.cloudflarestorage.com",
+            bucketName: "quickroute-bucket",
+            publicBaseURL: "https://img.example.com",
+            keyPrefix: "quickroute/",
+            region: "auto"
+        )
+        try keychain.set(r2AccessKey, forKey: settings.mediaHosting.accessKeyIDKeychainKey)
+        try keychain.set(r2SecretKey, forKey: settings.mediaHosting.secretAccessKeyKeychainKey)
+        try await configStore.saveSettings(settings)
+
+        let rawJSON = try String(contentsOf: configStore.configFileURL, encoding: .utf8)
+        #expect(!rawJSON.contains(r2AccessKey))
+        #expect(!rawJSON.contains(r2SecretKey))
+        #expect(rawJSON.contains("https://img.example.com"))
+
+        let reloadedSettings = try await configStore.loadSettings()
+        #expect(reloadedSettings == settings)
+    }
 }

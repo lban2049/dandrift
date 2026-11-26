@@ -108,6 +108,9 @@ struct CapturePanelView: View {
         .onChange(of: state.enabledDestinations) { _, _ in
             controller.syncPanelSize()
         }
+        .onChange(of: state.isMediaHostConfigured) { _, _ in
+            controller.syncPanelSize()
+        }
     }
 
     // MARK: - Subviews
@@ -358,28 +361,22 @@ struct CapturePanelView: View {
                 }
             }
 
-            if state.isXSelected || state.shouldShowFlomoImageNotice || isJikeSelected {
-                VStack(alignment: .leading, spacing: 4) {
-                    if state.isXSelected || state.shouldShowFlomoImageNotice {
-                        HStack(spacing: 12) {
-                            if state.isXSelected {
-                                let count = state.xTextCount
-                                HStack(spacing: 4) {
-                                    Text("X 字符权重:")
-                                        .foregroundStyle(.secondary)
-                                    Text("\(count.weightedLength)/\(count.limit)")
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundStyle(count.isOverLimit ? Color.red : Color.secondary)
-                                }
-                                .font(.system(size: 12))
-                            }
-
-                            if state.shouldShowFlomoImageNotice {
-                                Label("flomo Webhook 仅发送文字（暂不支持直传图片）", systemImage: "info.circle")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(.orange)
-                            }
+            if state.isXSelected || !state.imageDegradedDestinationNames.isEmpty || isJikeSelected {
+                VStack(alignment: .leading, spacing: 5) {
+                    if state.isXSelected {
+                        let count = state.xTextCount
+                        HStack(spacing: 4) {
+                            Text("X 字符权重:")
+                                .foregroundStyle(.secondary)
+                            Text("\(count.weightedLength)/\(count.limit)")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(count.isOverLimit ? Color.red : Color.secondary)
                         }
+                        .font(.system(size: 12))
+                    }
+
+                    if !state.imageDegradedDestinationNames.isEmpty {
+                        imageDegradationNoticeRow(destinations: state.imageDegradedDestinationNames)
                     }
 
                     if let xIntentHint = selectedXWebIntentSemanticHint {
@@ -395,6 +392,28 @@ struct CapturePanelView: View {
                     }
                 }
             }
+        }
+    }
+
+    private func imageDegradationNoticeRow(destinations: [String]) -> some View {
+        HStack(alignment: .center, spacing: 6) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+
+            Text("未配置图床，发布至 \(destinations.joined(separator: "、")) 时将降级仅发送文字（不含图片），可在设置 → 图床与媒体中配置 R2 图床")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 4)
+
+            Button("配置 R2") {
+                controller.openSettingsWindow(selecting: .mediaHosting)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .fixedSize()
         }
     }
 

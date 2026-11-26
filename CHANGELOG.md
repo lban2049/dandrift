@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 接入 **Cloudflare R2（S3 兼容）** 外部图床并完善带图降级提醒：
+  - `MediaHostingSettings` 与 `AppSettings.mediaHosting`（向后兼容 `decodeIfPresent` 解码）：支持配置 R2 `isEnabled`、`endpointURL`、`bucketName`、`publicBaseURL`、`keyPrefix`、`region`（默认 `auto`）与 Keychain 引用键，Access Key ID 与 Secret Access Key 严格经 `KeychainStoring` 隔离存储。
+  - 新增 `R2MediaHost: MediaHosting`（纯原生 `Foundation` + `CryptoKit` 手写 AWS Signature Version 4 `PUT` 上传，零新增第三方依赖），支持返回 `<publicBaseURL>/<objectKey>`、轻量 `testConnection()` 探针测试及严格秘钥/签名脱敏。
+  - `AppController` 动态注入基于当前配置与 Keychain 的 `R2MediaHost` 到 `AdapterDependencies`，R2 配置或密钥保存后即时生效，无需重启应用。
+  - 出口适配器统一联动：`FlomoAdapter` 在 `mediaHost.isConfigured == true` 时默认直接传图拼入 Markdown 图片链接；`XAdapter`（Buffer 模式）复用 `R2MediaHost` 填充 `assets`；`CustomWebhookAdapter` 在未开启独立 `mediaUploadStep` 且 `mediaHost.isConfigured == true` 时自动复用图床填充 `{{image_urls_json_array}}` 与 `{{first_image_url_json}}`。
+  - 设置页「偏好设置」新增 **「图床与媒体」**（`MediaHostingEditor`），提供 Cloudflare R2 配置表单、「测试上传」按钮及免费额度与配置说明；`CapturePanelState` 移除单点 `shouldShowFlomoImageNotice`，新增统一的 `imageDegradedDestinationNames` 属性并在浮窗下方展示清晰降级提示与一键跳转设置页入口（无额外冗余降级开关）。
+  - 同步更新 `docs/01`–`05`、`README.md` 与全量隔离单元测试（`TC-R2-01..06`、`TC-WH-08`、`TC-UI-08` 等）。
+
 ### Changed
 - 优化 X 出口 Typefully 与 Buffer 设置交互体验：
   - `XAdapter` 新增 Typefully Social Sets 分页拉取（`fetchTypefullySocialSets`，支持 `next` 游标/同源校验）与 Buffer 组织及渠道列表拉取（`fetchBufferChannels`，自动去重并置顶 X/`twitter` 渠道），并复用至连接校验流程；补充单账号自动选中策略辅助方法及完整脱敏错误处理。
