@@ -105,6 +105,9 @@ struct CapturePanelView: View {
         .onChange(of: state.selectedDestinationIDs) { _, _ in
             controller.syncPanelSize()
         }
+        .onChange(of: state.enabledDestinations) { _, _ in
+            controller.syncPanelSize()
+        }
     }
 
     // MARK: - Subviews
@@ -341,16 +344,16 @@ struct CapturePanelView: View {
 
     private var destinationChipsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            HStack(alignment: .top, spacing: 6) {
                 Text("出口:")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .padding(.top, 5)
+                    .fixedSize()
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(Array(state.enabledDestinations.enumerated()), id: \.element.id) { index, destination in
-                            destinationChip(destination, shortcutIndex: index + 1)
-                        }
+                FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                    ForEach(Array(state.enabledDestinations.enumerated()), id: \.element.id) { index, destination in
+                        destinationChip(destination, shortcutIndex: index + 1)
                     }
                 }
             }
@@ -421,6 +424,7 @@ struct CapturePanelView: View {
 
                 Text(destination.name)
                     .font(.system(size: 12, weight: isSelected || isSucceeded ? .semibold : .regular))
+                    .lineLimit(1)
 
                 if destination.kind == .jike {
                     Image(systemName: "arrow.up.right.square")
@@ -432,6 +436,7 @@ struct CapturePanelView: View {
                     Text("⌘\(shortcutIndex)")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .opacity(0.7)
+                        .fixedSize()
                 }
             }
             .padding(.horizontal, 9)

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 将快速捕捉主悬浮窗（`CapturePanelView`）中的“出口:”芯片栏由横向 `ScrollView` 改为基于 SwiftUI `Layout` 的自动换行流式平铺（`FlowLayout` + `QuickRouteCore` 纯几何计算 `FlowLayoutMetrics`），使启用 5 个及以上出口时完整平铺展示且可直接点击，并同步优化 `出口:` 标签首行垂直对齐、芯片单行防截断、监听 `state.enabledDestinations` 动态自适应浮窗高度及 `TC-UI-07` 单元测试覆盖。
+
 ### Added
 - 扩展 X 出口支持 **Typefully API v2** 与 **Buffer GraphQL API** 两种免 X Developer API 的发布模式：
   - `XDestinationSettings` 新增 `.typefullyAPI`、`.bufferAPI` 模式及对应发布策略（立即发布/队列/草稿或下一条），自定义 `init(from:)` 保证旧版配置无损向后兼容，API Key 严格经 macOS Keychain 隔离存储。

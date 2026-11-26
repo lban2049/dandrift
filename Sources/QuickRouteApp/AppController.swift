@@ -788,6 +788,9 @@ final class AppController {
 
     func syncPanelSize() {
         panelWindow?.updateSizePreservingTopEdge()
+        DispatchQueue.main.async { [weak self] in
+            self?.panelWindow?.updateSizePreservingTopEdge()
+        }
     }
 
     // MARK: - Private Flows

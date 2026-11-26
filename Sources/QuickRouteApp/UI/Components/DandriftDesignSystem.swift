@@ -382,49 +382,64 @@ enum DestinationVisuals {
     }
 }
 
-/// 自适应折行流式布局（用于出口胶囊速览与模板变量按钮）。
+/// 自适应折行流式布局（用于悬浮窗出口芯片栏、菜单栏出口胶囊速览与模板变量按钮）。
 struct FlowLayout: Layout {
-    var spacing: CGFloat = 6
-    var lineSpacing: CGFloat = 6
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    init(horizontalSpacing: CGFloat = 6, verticalSpacing: CGFloat = 6) {
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+    }
+
+    init(spacing: CGFloat, lineSpacing: CGFloat) {
+        self.horizontalSpacing = spacing
+        self.verticalSpacing = lineSpacing
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? .infinity
-        var currentX: CGFloat = 0
-        var currentY: CGFloat = 0
-        var lineHeight: CGFloat = 0
-
-        for subview in subviews {
+        let itemSizes = subviews.map { subview in
             let size = subview.sizeThatFits(.unspecified)
-            if currentX > 0 && currentX + size.width > maxWidth {
-                currentX = 0
-                currentY += lineHeight + lineSpacing
-                lineHeight = 0
-            }
-            currentX += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
+            return FlowLayoutItemSize(width: Double(size.width), height: Double(size.height))
         }
-
-        return CGSize(
-            width: proposal.width ?? currentX,
-            height: currentY + lineHeight
+        let maxWidth = proposal.width.map(Double.init) ?? .infinity
+        let result = FlowLayoutMetrics.layout(
+            itemSizes: itemSizes,
+            maxWidth: maxWidth,
+            horizontalSpacing: Double(horizontalSpacing),
+            verticalSpacing: Double(verticalSpacing)
         )
+        let resolvedWidth: CGFloat
+        if let proposedWidth = proposal.width, proposedWidth.isFinite {
+            resolvedWidth = proposedWidth
+        } else {
+            resolvedWidth = CGFloat(result.totalWidth)
+        }
+        return CGSize(width: resolvedWidth, height: CGFloat(result.totalHeight))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var currentX = bounds.minX
-        var currentY = bounds.minY
-        var lineHeight: CGFloat = 0
-
-        for subview in subviews {
+        let itemSizes = subviews.map { subview in
             let size = subview.sizeThatFits(.unspecified)
-            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
-                currentX = bounds.minX
-                currentY += lineHeight + lineSpacing
-                lineHeight = 0
-            }
-            subview.place(at: CGPoint(x: currentX, y: currentY), proposal: ProposedViewSize(size))
-            currentX += size.width + spacing
-            lineHeight = max(lineHeight, size.height)
+            return FlowLayoutItemSize(width: Double(size.width), height: Double(size.height))
+        }
+        let result = FlowLayoutMetrics.layout(
+            itemSizes: itemSizes,
+            maxWidth: Double(bounds.width),
+            horizontalSpacing: Double(horizontalSpacing),
+            verticalSpacing: Double(verticalSpacing)
+        )
+        for (subview, placement) in zip(subviews, result.placements) {
+            subview.place(
+                at: CGPoint(
+                    x: bounds.minX + CGFloat(placement.x),
+                    y: bounds.minY + CGFloat(placement.y)
+                ),
+                proposal: ProposedViewSize(
+                    width: CGFloat(placement.width),
+                    height: CGFloat(placement.height)
+                )
+            )
         }
     }
 }
