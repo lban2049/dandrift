@@ -336,7 +336,7 @@ struct FlomoDestinationEditor: View {
 
     @State private var settings: FlomoDestinationSettings
     @State private var webhookURL: String
-    @State private var webhookTracker: SecretFieldDirtyTracker
+    @State private var webhookState: OnDemandSecretFieldState
     @State private var showSecret = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
@@ -350,13 +350,28 @@ struct FlomoDestinationEditor: View {
         self.destination = destination
         self.controller = controller
         _settings = State(initialValue: initialSettings)
-        let initialWebhook = controller.loadKeychainSecret(forKey: initialSettings.webhookKeychainKey) ?? ""
-        _webhookURL = State(initialValue: initialWebhook)
-        _webhookTracker = State(initialValue: SecretFieldDirtyTracker(savedValue: initialWebhook))
+
+        var initialState = OnDemandSecretFieldState()
+        let cached = initialState.applyCacheLookup(
+            controller.cachedKeychainSecretIfLoaded(forKey: initialSettings.webhookKeychainKey)
+        ) ?? ""
+        _webhookURL = State(initialValue: cached)
+        _webhookState = State(initialValue: initialState)
     }
 
     private var hasUnsavedEdits: Bool {
-        webhookTracker.isDirty(currentValue: webhookURL)
+        webhookState.isDirty(currentValue: webhookURL)
+    }
+
+    private var webhookPlaceholder: String {
+        switch webhookState.loadState {
+        case .loaded:
+            return "https://flomoapp.com/iwh/..."
+        case .unloaded:
+            return "已存钥匙串或未配置（点击读取或输入新值）"
+        case .loadFailed:
+            return "钥匙串读取失败（点击重试或输入新值）"
+        }
     }
 
     var body: some View {
@@ -371,21 +386,32 @@ struct FlomoDestinationEditor: View {
                 SettingsSection("Webhook", systemImage: "key.fill") {
                     SettingsInputRow(
                         "Webhook URL",
-                        placeholder: "https://flomoapp.com/iwh/...",
+                        placeholder: webhookPlaceholder,
                         text: $webhookURL,
                         isMonospaced: true,
                         isSecure: !showSecret
                     ) {
-                        Button {
-                            showSecret.toggle()
-                        } label: {
-                            Image(systemName: showSecret ? "eye.slash" : "eye")
-                                .font(.system(size: 12))
-                                .frame(width: 24, height: 20)
+                        HStack(spacing: 6) {
+                            if !webhookState.loadState.isLoaded {
+                                Button(webhookState.loadState.isLoadFailed ? "重试" : "读取") {
+                                    _ = loadWebhookOnDemand()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("按需从系统钥匙串读取 Webhook URL")
+                            }
+
+                            Button {
+                                toggleShowSecret()
+                            } label: {
+                                Image(systemName: showSecret ? "eye.slash" : "eye")
+                                    .font(.system(size: 12))
+                                    .frame(width: 24, height: 20)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help(showSecret ? "隐藏 Webhook URL" : "显示 Webhook URL")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help(showSecret ? "隐藏 Webhook URL" : "显示 Webhook URL")
                     }
                     .onSubmit {
                         Task { await saveSecretOnly() }
@@ -433,32 +459,86 @@ struct FlomoDestinationEditor: View {
             .padding(24)
         }
         .onAppear {
-            let loaded = controller.loadKeychainSecret(forKey: settings.webhookKeychainKey) ?? ""
-            webhookTracker.markSaved(loaded)
-            if webhookURL != loaded {
-                webhookURL = loaded
-            }
+            syncFromCacheIfLoaded()
         }
         .onDisappear {
             guard controller.destinations.contains(where: { $0.id == destination.id }) else { return }
-            if hasUnsavedEdits {
+            if webhookState.shouldPersist(currentValue: webhookURL) {
                 let value = SecretFieldDirtyTracker.normalize(webhookURL)
                 if (try? controller.saveKeychainSecret(value, forKey: settings.webhookKeychainKey)) != nil {
-                    webhookTracker.markSaved(value)
+                    webhookState.markSaved(value)
                 }
             }
         }
     }
 
+    private func syncFromCacheIfLoaded() {
+        guard !webhookState.shouldPersist(currentValue: webhookURL) else { return }
+        if let cached = webhookState.applyCacheLookup(
+            controller.cachedKeychainSecretIfLoaded(forKey: settings.webhookKeychainKey)
+        ), webhookURL != cached {
+            webhookURL = cached
+        }
+    }
+
+    @discardableResult
+    private func loadWebhookOnDemand() -> Bool {
+        let result = controller.loadKeychainSecretResult(forKey: settings.webhookKeychainKey)
+        if let loaded = webhookState.applyLoadResult(result) {
+            if !webhookState.shouldPersist(currentValue: webhookURL) || webhookURL.isEmpty {
+                webhookURL = loaded
+            }
+            if statusIsError {
+                statusMessage = nil
+                statusIsError = false
+            }
+            return true
+        }
+        if let error = result.error {
+            statusMessage = error.errorDescription ?? error.localizedDescription
+            statusIsError = true
+        }
+        return false
+    }
+
+    private func toggleShowSecret() {
+        if showSecret {
+            showSecret = false
+            return
+        }
+        if !webhookState.loadState.isLoaded,
+           !webhookState.shouldPersist(currentValue: webhookURL) {
+            if loadWebhookOnDemand() {
+                showSecret = true
+            }
+            return
+        }
+        showSecret = true
+    }
+
     private func saveSecretOnly() async {
-        let trimmed = SecretFieldDirtyTracker.normalize(webhookURL)
         do {
-            try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
-            webhookTracker.markSaved(trimmed)
+            let savedMessage: String
+            if webhookState.shouldPersist(currentValue: webhookURL) {
+                let trimmed = SecretFieldDirtyTracker.normalize(webhookURL)
+                try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
+                webhookState.markSaved(trimmed)
+                savedMessage = trimmed.isEmpty ? "已清除 flomo Webhook" : "Webhook 已保存"
+            } else if !webhookState.loadState.isLoaded {
+                guard loadWebhookOnDemand() else { return }
+                savedMessage = SecretFieldDirtyTracker.normalize(webhookURL).isEmpty
+                    ? "尚未配置 flomo Webhook"
+                    : "Webhook 配置已读取（未变更）"
+            } else {
+                savedMessage = SecretFieldDirtyTracker.normalize(webhookURL).isEmpty
+                    ? "flomo 配置已保存（未设置 Webhook）"
+                    : "Webhook 已保存"
+            }
+
             var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
             updated.settings = .flomo(settings)
             await controller.saveDestination(updated)
-            statusMessage = trimmed.isEmpty ? "已清除 flomo Webhook" : "Webhook 已保存"
+            statusMessage = savedMessage
             statusIsError = false
         } catch {
             statusMessage = error.localizedDescription
@@ -470,19 +550,23 @@ struct FlomoDestinationEditor: View {
         isTesting = true
         defer { isTesting = false }
 
-        let trimmed = SecretFieldDirtyTracker.normalize(webhookURL)
         do {
-            try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
-            webhookTracker.markSaved(trimmed)
+            if webhookState.shouldPersist(currentValue: webhookURL) {
+                let trimmed = SecretFieldDirtyTracker.normalize(webhookURL)
+                try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
+                webhookState.markSaved(trimmed)
+            }
 
             var config = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
             config.settings = .flomo(settings)
             await controller.saveDestination(config)
 
             let summary = try await controller.testDestinationConnection(config)
+            syncFromCacheIfLoaded()
             statusMessage = summary
             statusIsError = false
         } catch {
+            syncFromCacheIfLoaded()
             statusMessage = error.localizedDescription
             statusIsError = true
         }
@@ -498,7 +582,8 @@ struct CustomWebhookDestinationEditor: View {
     @State private var name: String
     @State private var isPublicChannel: Bool
     @State private var settings: CustomWebhookSettings
-    @State private var secretHeaderValues: [UUID: String] = [:]
+    @State private var secretHeaderValues: [UUID: String]
+    @State private var secretHeaderStates: [UUID: OnDemandSecretFieldState]
     @State private var extraFormRows: [ExtraFormFieldRow]
     @State private var isDiagnosticsExpanded = false
     @State private var diagnosticMessage: String?
@@ -531,11 +616,33 @@ struct CustomWebhookDestinationEditor: View {
         _name = State(initialValue: destination.name)
         _isPublicChannel = State(initialValue: destination.isPublicChannel)
         _settings = State(initialValue: initialSettings)
+
+        var initialValues: [UUID: String] = [:]
+        var initialStates: [UUID: OnDemandSecretFieldState] = [:]
+        for entry in initialSettings.headers where entry.isSecret {
+            var state = OnDemandSecretFieldState()
+            if let key = entry.keychainKey,
+               let cached = state.applyCacheLookup(controller.cachedKeychainSecretIfLoaded(forKey: key)) {
+                initialValues[entry.id] = cached
+            }
+            initialStates[entry.id] = state
+        }
+        _secretHeaderValues = State(initialValue: initialValues)
+        _secretHeaderStates = State(initialValue: initialStates)
+
         let rows = initialSettings.mediaUploadStep.extraFormFields
             .keys
             .sorted()
             .map { ExtraFormFieldRow(id: UUID(), key: $0, value: initialSettings.mediaUploadStep.extraFormFields[$0] ?? "") }
         _extraFormRows = State(initialValue: rows)
+    }
+
+    private var hasUnsavedSecretEdits: Bool {
+        settings.headers.contains { entry in
+            guard entry.isSecret else { return false }
+            let state = secretHeaderStates[entry.id] ?? OnDemandSecretFieldState()
+            return state.isDirty(currentValue: secretHeaderValues[entry.id] ?? "")
+        }
     }
 
     var body: some View {
@@ -559,7 +666,7 @@ struct CustomWebhookDestinationEditor: View {
             .padding(24)
         }
         .onAppear {
-            loadSecretsFromKeychain()
+            syncSecretsFromCacheIfLoaded()
         }
         .onChange(of: isPublicChannel) { _, _ in
             Task { _ = await persistAll() }
@@ -673,6 +780,16 @@ struct CustomWebhookDestinationEditor: View {
     private func headerRow(entry: Binding<CustomWebhookSettings.HeaderEntry>) -> some View {
         let entryID = entry.wrappedValue.id
         let isSecret = entry.wrappedValue.isSecret
+        let fieldState = secretHeaderStates[entryID] ?? OnDemandSecretFieldState()
+        let currentSecretValue = secretHeaderValues[entryID] ?? ""
+        let secretPlaceholder: String = switch fieldState.loadState {
+        case .loaded:
+            "Header Value"
+        case .unloaded:
+            "已存钥匙串或未配置（点击读取或输入新值）"
+        case .loadFailed:
+            "钥匙串读取失败（点击重试或输入新值）"
+        }
 
         return HStack(alignment: .center, spacing: 8) {
             TextField("Header Name", text: entry.key)
@@ -682,7 +799,7 @@ struct CustomWebhookDestinationEditor: View {
             Group {
                 if isSecret {
                     SecureField(
-                        "Header Value",
+                        secretPlaceholder,
                         text: Binding(
                             get: { secretHeaderValues[entryID] ?? "" },
                             set: { secretHeaderValues[entryID] = $0 }
@@ -694,6 +811,19 @@ struct CustomWebhookDestinationEditor: View {
             }
             .dandriftTextField(monospaced: true)
             .frame(maxWidth: .infinity)
+
+            if isSecret,
+               !fieldState.loadState.isLoaded,
+               !fieldState.shouldPersist(currentValue: currentSecretValue),
+               let key = entry.wrappedValue.keychainKey,
+               !key.isEmpty {
+                Button(fieldState.loadState.isLoadFailed ? "重试" : "读取") {
+                    _ = loadSecretHeaderOnDemand(entryID: entryID, keychainKey: key)
+                }
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .help("按需从系统钥匙串读取此请求头凭据")
+            }
 
             Toggle(isOn: Binding(
                 get: { entry.wrappedValue.isSecret },
@@ -843,6 +973,10 @@ struct CustomWebhookDestinationEditor: View {
     private var testAndDiagnosticsSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
+                if hasUnsavedSecretEdits {
+                    StatusPill(text: "有未保存凭据修改", color: .orange)
+                }
+
                 Spacer()
 
                 Button("保存配置") {
@@ -896,14 +1030,46 @@ struct CustomWebhookDestinationEditor: View {
 
     // MARK: - Helpers
 
-    private func loadSecretsFromKeychain() {
-        var loaded: [UUID: String] = [:]
+    private func syncSecretsFromCacheIfLoaded() {
         for entry in settings.headers where entry.isSecret {
-            if let key = entry.keychainKey, let value = controller.loadKeychainSecret(forKey: key) {
-                loaded[entry.id] = value
+            var state = secretHeaderStates[entry.id] ?? OnDemandSecretFieldState()
+            let currentValue = secretHeaderValues[entry.id] ?? ""
+            guard !state.shouldPersist(currentValue: currentValue),
+                  let key = entry.keychainKey,
+                  !key.isEmpty else {
+                secretHeaderStates[entry.id] = state
+                continue
             }
+            if let cached = state.applyCacheLookup(controller.cachedKeychainSecretIfLoaded(forKey: key)) {
+                secretHeaderValues[entry.id] = cached
+            }
+            secretHeaderStates[entry.id] = state
         }
-        secretHeaderValues = loaded
+    }
+
+    @discardableResult
+    private func loadSecretHeaderOnDemand(entryID: UUID, keychainKey: String) -> Bool {
+        var state = secretHeaderStates[entryID] ?? OnDemandSecretFieldState()
+        let result = controller.loadKeychainSecretResult(forKey: keychainKey)
+        if let loaded = state.applyLoadResult(result) {
+            let currentValue = secretHeaderValues[entryID] ?? ""
+            if !state.shouldPersist(currentValue: currentValue) || currentValue.isEmpty {
+                secretHeaderValues[entryID] = loaded
+            }
+            secretHeaderStates[entryID] = state
+            if diagnosticIsError {
+                diagnosticMessage = nil
+                diagnosticIsError = false
+            }
+            return true
+        }
+        secretHeaderStates[entryID] = state
+        if let error = result.error {
+            diagnosticMessage = error.errorDescription ?? error.localizedDescription
+            diagnosticIsError = true
+            isDiagnosticsExpanded = true
+        }
+        return false
     }
 
     private func insertBrowserUserAgentHeader() {
@@ -912,6 +1078,7 @@ struct CustomWebhookDestinationEditor: View {
             settings.headers[index].keychainKey = nil
             settings.headers[index].value = CustomWebhookAdapter.browserUserAgent
             secretHeaderValues.removeValue(forKey: settings.headers[index].id)
+            secretHeaderStates.removeValue(forKey: settings.headers[index].id)
         } else {
             settings.headers.append(
                 CustomWebhookSettings.HeaderEntry(
@@ -932,10 +1099,23 @@ struct CustomWebhookDestinationEditor: View {
             if !current.value.isEmpty && (secretHeaderValues[current.id]?.isEmpty ?? true) {
                 secretHeaderValues[current.id] = current.value
             }
+            if secretHeaderStates[current.id] == nil {
+                secretHeaderStates[current.id] = OnDemandSecretFieldState(savedValue: "")
+            }
             current.isSecret = true
             current.keychainKey = key
             current.value = ""
         } else {
+            let existingState = secretHeaderStates[current.id] ?? OnDemandSecretFieldState()
+            let currentValue = secretHeaderValues[current.id] ?? ""
+            if !existingState.loadState.isLoaded,
+               !existingState.shouldPersist(currentValue: currentValue),
+               let key = current.keychainKey,
+               !key.isEmpty {
+                guard loadSecretHeaderOnDemand(entryID: current.id, keychainKey: key) else {
+                    return
+                }
+            }
             if let secret = secretHeaderValues[current.id], !secret.isEmpty {
                 current.value = secret
             }
@@ -943,6 +1123,7 @@ struct CustomWebhookDestinationEditor: View {
                 try? controller.saveKeychainSecret("", forKey: key)
             }
             secretHeaderValues.removeValue(forKey: current.id)
+            secretHeaderStates.removeValue(forKey: current.id)
             current.isSecret = false
             current.keychainKey = nil
         }
@@ -956,6 +1137,7 @@ struct CustomWebhookDestinationEditor: View {
             try? controller.saveKeychainSecret("", forKey: key)
         }
         secretHeaderValues.removeValue(forKey: id)
+        secretHeaderStates.removeValue(forKey: id)
         settings.headers.removeAll { $0.id == id }
     }
 
@@ -990,8 +1172,13 @@ struct CustomWebhookDestinationEditor: View {
                 let key = (entry.keychainKey?.isEmpty == false)
                     ? entry.keychainKey!
                     : "quickroute.webhook.\(destination.id.uuidString).header.\(entry.id.uuidString)"
+                var state = secretHeaderStates[entry.id] ?? OnDemandSecretFieldState()
                 let secretValue = secretHeaderValues[entry.id] ?? ""
-                try controller.saveKeychainSecret(secretValue, forKey: key)
+                if state.shouldPersist(currentValue: secretValue) {
+                    try controller.saveKeychainSecret(secretValue, forKey: key)
+                    state.markSaved(secretValue)
+                    secretHeaderStates[entry.id] = state
+                }
                 copy.keychainKey = key
                 copy.value = ""
                 return copy
@@ -1023,9 +1210,11 @@ struct CustomWebhookDestinationEditor: View {
 
         do {
             let result = try await controller.testDestinationConnection(config)
+            syncSecretsFromCacheIfLoaded()
             diagnosticMessage = result
             diagnosticIsError = false
         } catch {
+            syncSecretsFromCacheIfLoaded()
             diagnosticMessage = error.localizedDescription
             diagnosticIsError = true
         }
@@ -1040,7 +1229,6 @@ struct XDestinationEditor: View {
     @Bindable var controller: AppController
 
     @State private var settings: XDestinationSettings
-    @State private var hasCredentials = false
     @State private var typefullyAPIKey: String
     @State private var showTypefullyAPIKey = false
     @State private var typefullySocialSets: [TypefullySocialSetOption] = []
@@ -1051,7 +1239,7 @@ struct XDestinationEditor: View {
     @State private var typefullyFetchGeneration = 0
     @State private var bufferAPIKey: String
     @State private var showBufferAPIKey = false
-    @State private var credentialState: XCredentialDirtyState
+    @State private var credentialState: OnDemandXCredentialState
     @State private var bufferChannels: [BufferChannelOption] = []
     @State private var isLoadingBufferChannels = false
     @State private var bufferFetchError: String?
@@ -1071,32 +1259,45 @@ struct XDestinationEditor: View {
         self.destination = destination
         self.controller = controller
         _settings = State(initialValue: initialSettings)
-        let typefullyKey = Self.resolvedKeychainKey(
-            initialSettings.typefullyAPIKeyKeychainKey,
-            fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
-        )
-        let bufferKey = Self.resolvedKeychainKey(
-            initialSettings.bufferAPIKeyKeychainKey,
-            fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
-        )
-        let initialTypefullyValue = controller.loadKeychainSecret(forKey: typefullyKey) ?? ""
-        let initialBufferValue = controller.loadKeychainSecret(forKey: bufferKey) ?? ""
-        _typefullyAPIKey = State(initialValue: initialTypefullyValue)
-        _bufferAPIKey = State(initialValue: initialBufferValue)
-        _credentialState = State(
-            initialValue: XCredentialDirtyState(
-                savedTypefullyKey: initialTypefullyValue,
-                savedBufferKey: initialBufferValue
+
+        var initialState = OnDemandXCredentialState()
+        var initialTypefully = ""
+        var initialBuffer = ""
+
+        switch initialSettings.mode {
+        case .typefullyAPI:
+            let key = Self.resolvedKeychainKey(
+                initialSettings.typefullyAPIKeyKeychainKey,
+                fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
             )
-        )
+            initialTypefully = initialState.typefully.applyCacheLookup(
+                controller.cachedKeychainSecretIfLoaded(forKey: key)
+            ) ?? ""
+        case .bufferAPI:
+            let key = Self.resolvedKeychainKey(
+                initialSettings.bufferAPIKeyKeychainKey,
+                fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
+            )
+            initialBuffer = initialState.buffer.applyCacheLookup(
+                controller.cachedKeychainSecretIfLoaded(forKey: key)
+            ) ?? ""
+        case .oauth2PKCE:
+            initialState.applyOAuthCacheLookup(controller.cachedXCredentialsLookup(for: destination))
+        case .webIntent:
+            break
+        }
+
+        _typefullyAPIKey = State(initialValue: initialTypefully)
+        _bufferAPIKey = State(initialValue: initialBuffer)
+        _credentialState = State(initialValue: initialState)
     }
 
     private var hasUnsavedTypefullyKey: Bool {
-        credentialState.isTypefullyDirty(currentValue: typefullyAPIKey)
+        credentialState.shouldPersistTypefully(currentValue: typefullyAPIKey)
     }
 
     private var hasUnsavedBufferKey: Bool {
-        credentialState.isBufferDirty(currentValue: bufferAPIKey)
+        credentialState.shouldPersistBuffer(currentValue: bufferAPIKey)
     }
 
     private var hasUnsavedSecretEdits: Bool {
@@ -1105,6 +1306,28 @@ struct XDestinationEditor: View {
             typefullyKey: typefullyAPIKey,
             bufferKey: bufferAPIKey
         )
+    }
+
+    private var typefullyKeyPlaceholder: String {
+        switch credentialState.typefully.loadState {
+        case .loaded:
+            return "typ_..."
+        case .unloaded:
+            return "已存钥匙串或未配置（点击读取或输入新值）"
+        case .loadFailed:
+            return "钥匙串读取失败（点击重试或输入新值）"
+        }
+    }
+
+    private var bufferKeyPlaceholder: String {
+        switch credentialState.buffer.loadState {
+        case .loaded:
+            return "Buffer API Key"
+        case .unloaded:
+            return "已存钥匙串或未配置（点击读取或输入新值）"
+        case .loadFailed:
+            return "钥匙串读取失败（点击重试或输入新值）"
+        }
     }
 
     private var modeDescription: String {
@@ -1193,12 +1416,12 @@ struct XDestinationEditor: View {
             .padding(24)
         }
         .onAppear {
-            refreshCredentialStatus()
-            loadAPIKeysFromKeychain()
+            syncActiveModeFromCache(for: settings.mode)
             triggerAutoFetchForCurrentModeIfNeeded()
         }
         .onChange(of: settings.mode) { _, newMode in
             statusMessage = nil
+            syncActiveModeFromCache(for: newMode)
             Task { await persistConfig() }
             if newMode == .typefullyAPI && typefullySocialSets.isEmpty && !trimmedTypefullyAPIKey.isEmpty {
                 Task { await fetchTypefullySets(replaceUnmatched: false) }
@@ -1258,7 +1481,10 @@ struct XDestinationEditor: View {
             return "拉取失败，可重试刷新或展开下方手动输入 ID"
         }
         if trimmedTypefullyAPIKey.isEmpty {
-            return "输入并保存 API Key 后自动获取账号列表"
+            if credentialState.typefully.loadState.isLoaded {
+                return "输入并保存 API Key 后自动获取账号列表"
+            }
+            return "点击「读取」或「获取账号」按需读取钥匙串密钥"
         }
         return "点击「获取账号」或「保存配置」拉取可用账号"
     }
@@ -1278,7 +1504,10 @@ struct XDestinationEditor: View {
             return "拉取失败，可重试刷新或展开下方手动输入 ID"
         }
         if trimmedBufferAPIKey.isEmpty {
-            return "输入并保存 API Key 后自动获取渠道列表"
+            if credentialState.buffer.loadState.isLoaded {
+                return "输入并保存 API Key 后自动获取渠道列表"
+            }
+            return "点击「读取」或「获取渠道」按需读取钥匙串密钥"
         }
         return "点击「获取渠道」或「保存配置」拉取可用渠道"
     }
@@ -1288,24 +1517,35 @@ struct XDestinationEditor: View {
             SettingsSection("Typefully API 配置", systemImage: "key.fill") {
                 SettingsInputRow(
                     "API Key",
-                    placeholder: "typ_...",
+                    placeholder: typefullyKeyPlaceholder,
                     text: $typefullyAPIKey,
                     isMonospaced: true,
                     isSecure: !showTypefullyAPIKey
                 ) {
-                    Button {
-                        showTypefullyAPIKey.toggle()
-                    } label: {
-                        Image(systemName: showTypefullyAPIKey ? "eye.slash" : "eye")
-                            .font(.system(size: 12))
-                            .frame(width: 24, height: 20)
+                    HStack(spacing: 6) {
+                        if !credentialState.typefully.loadState.isLoaded {
+                            Button(credentialState.typefully.loadState.isLoadFailed ? "重试" : "读取") {
+                                _ = loadTypefullyKeyOnDemand()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("按需从系统钥匙串读取 Typefully API Key")
+                        }
+
+                        Button {
+                            toggleShowTypefullyKey()
+                        } label: {
+                            Image(systemName: showTypefullyAPIKey ? "eye.slash" : "eye")
+                                .font(.system(size: 12))
+                                .frame(width: 24, height: 20)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(showTypefullyAPIKey ? "隐藏 API Key" : "显示 API Key")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help(showTypefullyAPIKey ? "隐藏 API Key" : "显示 API Key")
                 }
                 .onChange(of: typefullyAPIKey) { _, newValue in
-                    if credentialState.isTypefullyDirty(currentValue: newValue) {
+                    if credentialState.typefully.isDirty(currentValue: newValue) {
                         typefullyFetchError = nil
                     }
                 }
@@ -1357,8 +1597,11 @@ struct XDestinationEditor: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(isLoadingTypefullySets || trimmedTypefullyAPIKey.isEmpty)
-                        .help("保存 API Key 并拉取 Social Set 列表")
+                        .disabled(
+                            isLoadingTypefullySets
+                                || (trimmedTypefullyAPIKey.isEmpty && credentialState.typefully.loadState.isLoadedEmpty)
+                        )
+                        .help("按需读取或保存 API Key 并拉取 Social Set 列表")
                     }
                 }
 
@@ -1443,24 +1686,35 @@ struct XDestinationEditor: View {
             SettingsSection("Buffer API 配置", systemImage: "key.fill") {
                 SettingsInputRow(
                     "API Key",
-                    placeholder: "Buffer API Key",
+                    placeholder: bufferKeyPlaceholder,
                     text: $bufferAPIKey,
                     isMonospaced: true,
                     isSecure: !showBufferAPIKey
                 ) {
-                    Button {
-                        showBufferAPIKey.toggle()
-                    } label: {
-                        Image(systemName: showBufferAPIKey ? "eye.slash" : "eye")
-                            .font(.system(size: 12))
-                            .frame(width: 24, height: 20)
+                    HStack(spacing: 6) {
+                        if !credentialState.buffer.loadState.isLoaded {
+                            Button(credentialState.buffer.loadState.isLoadFailed ? "重试" : "读取") {
+                                _ = loadBufferKeyOnDemand()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help("按需从系统钥匙串读取 Buffer API Key")
+                        }
+
+                        Button {
+                            toggleShowBufferKey()
+                        } label: {
+                            Image(systemName: showBufferAPIKey ? "eye.slash" : "eye")
+                                .font(.system(size: 12))
+                                .frame(width: 24, height: 20)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help(showBufferAPIKey ? "隐藏 API Key" : "显示 API Key")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help(showBufferAPIKey ? "隐藏 API Key" : "显示 API Key")
                 }
                 .onChange(of: bufferAPIKey) { _, newValue in
-                    if credentialState.isBufferDirty(currentValue: newValue) {
+                    if credentialState.buffer.isDirty(currentValue: newValue) {
                         bufferFetchError = nil
                     }
                 }
@@ -1521,8 +1775,11 @@ struct XDestinationEditor: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(isLoadingBufferChannels || trimmedBufferAPIKey.isEmpty)
-                        .help("保存 API Key 并拉取 Buffer 渠道列表")
+                        .disabled(
+                            isLoadingBufferChannels
+                                || (trimmedBufferAPIKey.isEmpty && credentialState.buffer.loadState.isLoadedEmpty)
+                        )
+                        .help("按需读取或保存 API Key 并拉取 Buffer 渠道列表")
                     }
                 }
 
@@ -1632,20 +1889,43 @@ struct XDestinationEditor: View {
         }
     }
 
+    private var oauthStatusPresentation: (title: String, pillText: String, color: Color) {
+        switch credentialState.oauthStatus {
+        case .loaded where credentialState.hasOAuthCredentials == true:
+            return ("已授权", "已授权", .green)
+        case .loaded:
+            return ("未授权", "未授权", .orange)
+        case .unloaded:
+            return ("点击「检查状态」按需读取钥匙串授权记录", "未检查", .secondary)
+        case .loadFailed:
+            return ("钥匙串读取失败，原授权状态未变更", "读取失败", .red)
+        }
+    }
+
     private var oauthCredentialsSection: some View {
-        SettingsSection("授权状态", systemImage: "lock.fill") {
+        let presentation = oauthStatusPresentation
+        return SettingsSection("授权状态", systemImage: "lock.fill") {
             SettingsRow(
-                title: hasCredentials ? "已授权" : "未授权"
+                title: presentation.title
             ) {
                 StatusPill(
-                    text: hasCredentials ? "已授权" : "未授权",
-                    color: hasCredentials ? .green : .orange
+                    text: presentation.pillText,
+                    color: presentation.color
                 )
             }
 
             SettingsCardDivider()
 
             HStack(spacing: 10) {
+                if credentialState.hasOAuthCredentials == nil {
+                    Button(credentialState.oauthStatus.isLoadFailed ? "重试检查" : "检查状态") {
+                        refreshOAuthStatusOnDemand()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isAuthorizing || isTesting)
+                }
+
                 Button {
                     Task { await runOAuthAuthorization() }
                 } label: {
@@ -1653,7 +1933,7 @@ struct XDestinationEditor: View {
                         if isAuthorizing {
                             ProgressView().controlSize(.mini)
                         }
-                        Text(isAuthorizing ? "授权中..." : (hasCredentials ? "重新授权" : "授权登录"))
+                        Text(isAuthorizing ? "授权中..." : (credentialState.hasOAuthCredentials == true ? "重新授权" : "授权登录"))
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -1669,7 +1949,7 @@ struct XDestinationEditor: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(!hasCredentials || isAuthorizing || isTesting)
+                .disabled(credentialState.hasOAuthCredentials == false || isAuthorizing || isTesting)
 
                 Spacer()
             }
@@ -1678,8 +1958,16 @@ struct XDestinationEditor: View {
         }
     }
 
-    private func refreshCredentialStatus() {
-        hasCredentials = controller.hasXCredentials(for: destination)
+    private func refreshOAuthStatusOnDemand() {
+        let result = controller.checkXCredentialsStatus(for: destination)
+        credentialState.applyOAuthStatusResult(result)
+        if let error = result.error {
+            statusMessage = error.errorDescription ?? error.localizedDescription
+            statusIsError = true
+        } else if statusIsError {
+            statusMessage = nil
+            statusIsError = false
+        }
     }
 
     private static func resolvedKeychainKey(_ key: String, fallback: String) -> String {
@@ -1687,24 +1975,103 @@ struct XDestinationEditor: View {
         return trimmed.isEmpty ? fallback : trimmed
     }
 
-    private func loadAPIKeysFromKeychain() {
+    private func syncActiveModeFromCache(for mode: XDestinationSettings.Mode) {
+        switch mode {
+        case .typefullyAPI:
+            guard !hasUnsavedTypefullyKey else { return }
+            let typefullyKey = Self.resolvedKeychainKey(
+                settings.typefullyAPIKeyKeychainKey,
+                fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
+            )
+            if let cached = credentialState.typefully.applyCacheLookup(
+                controller.cachedKeychainSecretIfLoaded(forKey: typefullyKey)
+            ), typefullyAPIKey != cached {
+                typefullyAPIKey = cached
+            }
+        case .bufferAPI:
+            guard !hasUnsavedBufferKey else { return }
+            let bufferKey = Self.resolvedKeychainKey(
+                settings.bufferAPIKeyKeychainKey,
+                fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
+            )
+            if let cached = credentialState.buffer.applyCacheLookup(
+                controller.cachedKeychainSecretIfLoaded(forKey: bufferKey)
+            ), bufferAPIKey != cached {
+                bufferAPIKey = cached
+            }
+        case .oauth2PKCE:
+            credentialState.applyOAuthCacheLookup(controller.cachedXCredentialsLookup(for: destination))
+        case .webIntent:
+            break
+        }
+    }
+
+    @discardableResult
+    private func loadTypefullyKeyOnDemand() -> Bool {
         let typefullyKey = Self.resolvedKeychainKey(
             settings.typefullyAPIKeyKeychainKey,
             fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
         )
+        let result = controller.loadKeychainSecretResult(forKey: typefullyKey)
+        if let loaded = credentialState.typefully.applyLoadResult(result) {
+            if !hasUnsavedTypefullyKey || typefullyAPIKey.isEmpty {
+                typefullyAPIKey = loaded
+            }
+            typefullyFetchError = nil
+            return true
+        }
+        if let error = result.error {
+            typefullyFetchError = redactedMessage(error.errorDescription ?? error.localizedDescription, secret: trimmedTypefullyAPIKey)
+        }
+        return false
+    }
+
+    @discardableResult
+    private func loadBufferKeyOnDemand() -> Bool {
         let bufferKey = Self.resolvedKeychainKey(
             settings.bufferAPIKeyKeychainKey,
             fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
         )
-        let loadedTypefully = controller.loadKeychainSecret(forKey: typefullyKey) ?? ""
-        let loadedBuffer = controller.loadKeychainSecret(forKey: bufferKey) ?? ""
-        credentialState.syncFromKeychain(typefullyKey: loadedTypefully, bufferKey: loadedBuffer)
-        if typefullyAPIKey != loadedTypefully {
-            typefullyAPIKey = loadedTypefully
+        let result = controller.loadKeychainSecretResult(forKey: bufferKey)
+        if let loaded = credentialState.buffer.applyLoadResult(result) {
+            if !hasUnsavedBufferKey || bufferAPIKey.isEmpty {
+                bufferAPIKey = loaded
+            }
+            bufferFetchError = nil
+            return true
         }
-        if bufferAPIKey != loadedBuffer {
-            bufferAPIKey = loadedBuffer
+        if let error = result.error {
+            bufferFetchError = redactedMessage(error.errorDescription ?? error.localizedDescription, secret: trimmedBufferAPIKey)
         }
+        return false
+    }
+
+    private func toggleShowTypefullyKey() {
+        if showTypefullyAPIKey {
+            showTypefullyAPIKey = false
+            return
+        }
+        if !credentialState.typefully.loadState.isLoaded && !hasUnsavedTypefullyKey {
+            if loadTypefullyKeyOnDemand() {
+                showTypefullyAPIKey = true
+            }
+            return
+        }
+        showTypefullyAPIKey = true
+    }
+
+    private func toggleShowBufferKey() {
+        if showBufferAPIKey {
+            showBufferAPIKey = false
+            return
+        }
+        if !credentialState.buffer.loadState.isLoaded && !hasUnsavedBufferKey {
+            if loadBufferKeyOnDemand() {
+                showBufferAPIKey = true
+            }
+            return
+        }
+        showBufferAPIKey = true
     }
 
     private func saveActiveSecrets() throws {
@@ -1716,15 +2083,15 @@ struct XDestinationEditor: View {
             settings.bufferAPIKeyKeychainKey,
             fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
         )
-        if hasUnsavedTypefullyKey || settings.mode == .typefullyAPI {
+        if hasUnsavedTypefullyKey {
             let trimmedTypefully = SecretFieldDirtyTracker.normalize(typefullyAPIKey)
             try controller.saveKeychainSecret(trimmedTypefully, forKey: typefullyKey)
-            credentialState.markTypefullySaved(trimmedTypefully)
+            credentialState.typefully.markSaved(trimmedTypefully)
         }
-        if hasUnsavedBufferKey || settings.mode == .bufferAPI {
+        if hasUnsavedBufferKey {
             let trimmedBuffer = SecretFieldDirtyTracker.normalize(bufferAPIKey)
             try controller.saveKeychainSecret(trimmedBuffer, forKey: bufferKey)
-            credentialState.markBufferSaved(trimmedBuffer)
+            credentialState.buffer.markSaved(trimmedBuffer)
         }
     }
 
@@ -1736,7 +2103,7 @@ struct XDestinationEditor: View {
             )
             let trimmed = SecretFieldDirtyTracker.normalize(typefullyAPIKey)
             if (try? controller.saveKeychainSecret(trimmed, forKey: typefullyKey)) != nil {
-                credentialState.markTypefullySaved(trimmed)
+                credentialState.typefully.markSaved(trimmed)
             }
         }
         if hasUnsavedBufferKey {
@@ -1746,7 +2113,7 @@ struct XDestinationEditor: View {
             )
             let trimmed = SecretFieldDirtyTracker.normalize(bufferAPIKey)
             if (try? controller.saveKeychainSecret(trimmed, forKey: bufferKey)) != nil {
-                credentialState.markBufferSaved(trimmed)
+                credentialState.buffer.markSaved(trimmed)
             }
         }
     }
@@ -1786,17 +2153,21 @@ struct XDestinationEditor: View {
 
     private func saveTypefullyKeyAndFetch() async {
         let hadUnsaved = hasUnsavedTypefullyKey
-        do {
-            try saveActiveSecrets()
-            await persistConfig()
-        } catch {
-            typefullyFetchError = redactedMessage(error.localizedDescription, secret: trimmedTypefullyAPIKey)
-            return
+        if hadUnsaved {
+            do {
+                try saveActiveSecrets()
+                await persistConfig()
+            } catch {
+                typefullyFetchError = redactedMessage(error.localizedDescription, secret: trimmedTypefullyAPIKey)
+                return
+            }
+        } else if !credentialState.typefully.loadState.isLoaded {
+            guard loadTypefullyKeyOnDemand() else { return }
         }
 
         guard !trimmedTypefullyAPIKey.isEmpty else {
             typefullySocialSets = []
-            typefullyFetchError = nil
+            typefullyFetchError = credentialState.typefully.loadState.isLoaded ? "请先输入并保存 Typefully API Key" : nil
             typefullyAccountNotice = nil
             return
         }
@@ -1805,17 +2176,21 @@ struct XDestinationEditor: View {
 
     private func saveBufferKeyAndFetch() async {
         let hadUnsaved = hasUnsavedBufferKey
-        do {
-            try saveActiveSecrets()
-            await persistConfig()
-        } catch {
-            bufferFetchError = redactedMessage(error.localizedDescription, secret: trimmedBufferAPIKey)
-            return
+        if hadUnsaved {
+            do {
+                try saveActiveSecrets()
+                await persistConfig()
+            } catch {
+                bufferFetchError = redactedMessage(error.localizedDescription, secret: trimmedBufferAPIKey)
+                return
+            }
+        } else if !credentialState.buffer.loadState.isLoaded {
+            guard loadBufferKeyOnDemand() else { return }
         }
 
         guard !trimmedBufferAPIKey.isEmpty else {
             bufferChannels = []
-            bufferFetchError = nil
+            bufferFetchError = credentialState.buffer.loadState.isLoaded ? "请先输入并保存 Buffer API Key" : nil
             bufferAccountNotice = nil
             return
         }
@@ -1928,17 +2303,21 @@ struct XDestinationEditor: View {
 
             if settings.mode == .typefullyAPI {
                 if trimmedTypefullyAPIKey.isEmpty {
-                    typefullySocialSets = []
-                    typefullyFetchError = nil
-                    typefullyAccountNotice = nil
+                    if credentialState.typefully.loadState.isLoaded {
+                        typefullySocialSets = []
+                        typefullyFetchError = nil
+                        typefullyAccountNotice = nil
+                    }
                 } else if hadUnsavedTypefully || typefullySocialSets.isEmpty {
                     await fetchTypefullySets(replaceUnmatched: hadUnsavedTypefully)
                 }
             } else if settings.mode == .bufferAPI {
                 if trimmedBufferAPIKey.isEmpty {
-                    bufferChannels = []
-                    bufferFetchError = nil
-                    bufferAccountNotice = nil
+                    if credentialState.buffer.loadState.isLoaded {
+                        bufferChannels = []
+                        bufferFetchError = nil
+                        bufferAccountNotice = nil
+                    }
                 } else if hadUnsavedBuffer || bufferChannels.isEmpty {
                     await fetchBufferChannelsList(replaceUnmatched: hadUnsavedBuffer)
                 }
@@ -1953,12 +2332,13 @@ struct XDestinationEditor: View {
         isAuthorizing = true
         defer {
             isAuthorizing = false
-            refreshCredentialStatus()
+            syncActiveModeFromCache(for: .oauth2PKCE)
         }
 
         let config = currentDestinationConfig()
         do {
             _ = try await controller.authorizeXDestination(config)
+            credentialState.markOAuthAuthorized()
             statusMessage = "X 授权成功"
             statusIsError = false
         } catch {
@@ -1971,7 +2351,7 @@ struct XDestinationEditor: View {
     private func clearAuthorization() {
         do {
             try controller.clearXCredentials(for: destination)
-            refreshCredentialStatus()
+            credentialState.markOAuthCleared()
             statusMessage = "已清除 X 授权"
             statusIsError = false
         } catch {
@@ -1983,9 +2363,10 @@ struct XDestinationEditor: View {
 
     private func runConnectionTest() async {
         isTesting = true
+        let activeMode = settings.mode
         defer {
             isTesting = false
-            refreshCredentialStatus()
+            syncActiveModeFromCache(for: activeMode)
         }
 
         do {

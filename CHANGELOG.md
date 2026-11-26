@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 优化 Keychain 单条聚合存储与设置页按需加载，彻底解决本地签名环境下频繁弹出系统钥匙串授权框与授权取消误清空凭据的问题：
+  - `QuickRouteCore` 重构 `KeychainStore` 与 `KeychainStoring`：同一 `service`（按 `QuickRouteEnvironment` 隔离 Dev/Release）下将全部密钥序列化为单个 JSON 字典存入单条主 Vault 记录（`quickroute.vault.secrets.v1`），引入 `NSLock` 保护的进程内内存缓存与 `cacheLookup(forKey:)` 零系统调用查询；对尚未入库的旧版单键记录执行按需惰性单键迁移并清理旧条目；新增 `KeychainBackend` 协议解耦底层 `Security.framework` 实现以便单元测试完全隔离；通过 `KeychainReadResult` 与 `KeychainStoreError.isAuthorizationDenied` 严格区分“未配置（`.notFound`）”与“授权取消/失败（`.failed`）”，避免将 `errSecUserCanceled` / `errSecAuthFailed` 误判为空值。
+  - `QuickRouteCore` 扩展 `SecretFieldDirtyTracker.swift`：新增 `SecretLoadState`、`OnDemandSecretFieldState`、`OnDemandXCredentialState` 与 `OnDemandMediaHostingCredentialState` 纯 Swift 状态机，在保持“进入或切回设置页绝不误报「有未保存凭据修改」”的前提下，支持未加载安全占位、按需读取与 `onDisappear` 写回保护。
+  - `QuickRouteApp` 更新 `AppController`、`MediaHostingEditor`、`FlomoDestinationEditor`、`CustomWebhookDestinationEditor` 与 `XDestinationEditor`：进入设置页 `init`/`.onAppear` 仅查询内存缓存而不主动触发批量 Keychain 读取（X 页绝不读取未启用模式凭据），点击「读取」/「查看」/「检查状态」或触发测试/保存时按需读取，并严格保护 `onDisappear` 仅写回用户明确修改且未遭遇授权异常的凭据。
+  - 同步更新 `docs/02`、`docs/04`、`docs/05`（新增 `TC-STORE-06`..`09`、`TC-UI-11`）及 `KeychainStoreTests`、`SecretFieldDirtyTrackerTests` 全量隔离单元测试。
+
 ### Fixed
 - 修复设置页（X Buffer / Typefully、flomo 与图床与媒体）进入或切回时误报「有未保存凭据修改」的问题：
   - `QuickRouteCore` 新增纯 Swift 基线追踪类型 `SecretFieldDirtyTracker`、`XCredentialDirtyState` 与 `MediaHostingSecretDirtyState`，以已保存至 Keychain 的归一化基线实时比对当前输入值，替代 `.onChange` 单向置脏标志。

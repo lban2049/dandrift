@@ -1,4 +1,5 @@
 import QuickRouteCore
+import Security
 import Testing
 
 @Suite("SecretFieldDirtyTracker & Settings Credential Dirty State Tests")
@@ -125,5 +126,74 @@ struct SecretFieldDirtyTrackerTests {
             accessKeyID: "r2-access-key-edited",
             secretAccessKey: "r2-secret-key-edited"
         ))
+    }
+
+    @Test("TC-UI-11: OnDemandSecretFieldState protects unloaded and failed credentials from false dirty or onDisappear wipe")
+    func onDemandSecretFieldStateLifecycle() {
+        // 1) Initialized unloaded -> clean and must NOT persist empty value onDisappear
+        var field = OnDemandSecretFieldState()
+        #expect(field.loadState == .unloaded)
+        #expect(!field.isDirty(currentValue: ""))
+        #expect(!field.shouldPersist(currentValue: ""))
+
+        // 2) Typing new secret while unloaded marks dirty and allows save; clearing back to empty restores clean & blocks wipe
+        #expect(field.isDirty(currentValue: "new-webhook"))
+        #expect(field.shouldPersist(currentValue: "new-webhook"))
+        #expect(!field.isDirty(currentValue: "  \n "))
+        #expect(!field.shouldPersist(currentValue: ""))
+
+        // 3) Cache miss (.notCached) leaves field unloaded; cache hit populates baseline cleanly
+        #expect(field.applyCacheLookup(.notCached) == nil)
+        #expect(field.loadState == .unloaded)
+        #expect(field.applyCacheLookup(.hit("saved-webhook")) == "saved-webhook")
+        #expect(field.loadState == .loaded(baseline: "saved-webhook"))
+        #expect(!field.isDirty(currentValue: "saved-webhook"))
+        #expect(!field.shouldPersist(currentValue: "saved-webhook"))
+
+        // 4) Explicitly clearing a loaded secret marks dirty and permits deletion
+        #expect(field.isDirty(currentValue: ""))
+        #expect(field.shouldPersist(currentValue: ""))
+
+        // 5) Authorization failure enters .loadFailed -> never dirty and never overwrites Keychain onDisappear
+        var failedField = OnDemandSecretFieldState()
+        #expect(failedField.applyLoadResult(.failed(.unexpectedStatus(errSecUserCanceled))) == nil)
+        #expect(failedField.loadState == .loadFailed(.unexpectedStatus(errSecUserCanceled)))
+        #expect(!failedField.isDirty(currentValue: ""))
+        #expect(!failedField.shouldPersist(currentValue: ""))
+
+        // Recovery via successful load resets baseline cleanly
+        #expect(failedField.applyLoadResult(.found("recovered-secret")) == "recovered-secret")
+        #expect(failedField.loadState == .loaded(baseline: "recovered-secret"))
+        #expect(!failedField.isDirty(currentValue: "recovered-secret"))
+    }
+
+    @Test("TC-UI-11: OnDemandXCredentialState & OnDemandMediaHostingCredentialState isolate modes and protect untouched secrets")
+    func onDemandXAndMediaHostingStates() {
+        var xState = OnDemandXCredentialState()
+        // Buffer mode active, cache only checked for Buffer -> Typefully & OAuth remain .unloaded
+        _ = xState.buffer.applyCacheLookup(.hit("buffer-saved"))
+        #expect(xState.typefully.loadState == .unloaded)
+        #expect(xState.oauthStatus == .unloaded)
+        #expect(!xState.hasUnsavedSecretEdits(mode: .bufferAPI, typefullyKey: "", bufferKey: "buffer-saved"))
+        #expect(!xState.shouldPersistTypefully(currentValue: ""))
+        #expect(!xState.shouldPersistBuffer(currentValue: "buffer-saved"))
+
+        // Editing Buffer only marks bufferAPI dirty and only persists Buffer
+        #expect(xState.hasUnsavedSecretEdits(mode: .bufferAPI, typefullyKey: "", bufferKey: "buffer-edited"))
+        #expect(!xState.hasUnsavedSecretEdits(mode: .typefullyAPI, typefullyKey: "", bufferKey: "buffer-edited"))
+        #expect(xState.shouldPersistBuffer(currentValue: "buffer-edited"))
+        #expect(!xState.shouldPersistTypefully(currentValue: ""))
+
+        // Media hosting: only accessKeyID edited while secretAccessKey is unloaded -> secretAccessKey must NOT be overwritten
+        var mediaState = OnDemandMediaHostingCredentialState()
+        #expect(!mediaState.hasUnsavedSecretEdits(accessKeyID: "", secretAccessKey: ""))
+        #expect(mediaState.hasUnsavedSecretEdits(accessKeyID: "new-ak", secretAccessKey: ""))
+        #expect(mediaState.shouldPersistAccessKeyID(currentValue: "new-ak"))
+        #expect(!mediaState.shouldPersistSecretAccessKey(currentValue: ""))
+
+        mediaState.markSaved(accessKeyID: "new-ak", secretAccessKey: nil)
+        #expect(mediaState.accessKeyID.loadState == .loaded(baseline: "new-ak"))
+        #expect(mediaState.secretAccessKey.loadState == .unloaded)
+        #expect(!mediaState.hasUnsavedSecretEdits(accessKeyID: "new-ak", secretAccessKey: ""))
     }
 }

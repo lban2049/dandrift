@@ -9,7 +9,7 @@ struct MediaHostingEditor: View {
     @State private var settings: MediaHostingSettings
     @State private var accessKeyID: String
     @State private var secretAccessKey: String
-    @State private var credentialState: MediaHostingSecretDirtyState
+    @State private var credentialState: OnDemandMediaHostingCredentialState
     @State private var showAccessKeyID = false
     @State private var showSecretAccessKey = false
     @State private var statusMessage: String?
@@ -27,17 +27,19 @@ struct MediaHostingEditor: View {
             initial.secretAccessKeyKeychainKey,
             fallback: MediaHostingSettings.defaultSecretAccessKeyKeychainKey
         )
-        let initialAccessKeyID = controller.loadKeychainSecret(forKey: accessKey) ?? ""
-        let initialSecretAccessKey = controller.loadKeychainSecret(forKey: secretKey) ?? ""
+
+        var initialState = OnDemandMediaHostingCredentialState()
+        let cachedAK = initialState.accessKeyID.applyCacheLookup(
+            controller.cachedKeychainSecretIfLoaded(forKey: accessKey)
+        ) ?? ""
+        let cachedSK = initialState.secretAccessKey.applyCacheLookup(
+            controller.cachedKeychainSecretIfLoaded(forKey: secretKey)
+        ) ?? ""
+
         _settings = State(initialValue: initial)
-        _accessKeyID = State(initialValue: initialAccessKeyID)
-        _secretAccessKey = State(initialValue: initialSecretAccessKey)
-        _credentialState = State(
-            initialValue: MediaHostingSecretDirtyState(
-                savedAccessKeyID: initialAccessKeyID,
-                savedSecretAccessKey: initialSecretAccessKey
-            )
-        )
+        _accessKeyID = State(initialValue: cachedAK)
+        _secretAccessKey = State(initialValue: cachedSK)
+        _credentialState = State(initialValue: initialState)
     }
 
     private var hasUnsavedSecretEdits: Bool {
@@ -55,6 +57,28 @@ struct MediaHostingEditor: View {
             return ("已就绪", .green)
         }
         return ("待完善", .orange)
+    }
+
+    private var accessKeyPlaceholder: String {
+        switch credentialState.accessKeyID.loadState {
+        case .loaded:
+            return "R2 Access Key ID"
+        case .unloaded:
+            return "已存钥匙串或未配置（点击读取或输入新值）"
+        case .loadFailed:
+            return "钥匙串读取失败（点击重试或输入新值）"
+        }
+    }
+
+    private var secretKeyPlaceholder: String {
+        switch credentialState.secretAccessKey.loadState {
+        case .loaded:
+            return "R2 Secret Access Key"
+        case .unloaded:
+            return "已存钥匙串或未配置（点击读取或输入新值）"
+        case .loadFailed:
+            return "钥匙串读取失败（点击重试或输入新值）"
+        }
     }
 
     var body: some View {
@@ -123,42 +147,64 @@ struct MediaHostingEditor: View {
                 SettingsSection("API 凭据（存 Keychain）", systemImage: "key.fill") {
                     SettingsInputRow(
                         "Access Key ID",
-                        placeholder: "R2 Access Key ID",
+                        placeholder: accessKeyPlaceholder,
                         text: $accessKeyID,
                         isMonospaced: true,
                         isSecure: !showAccessKeyID
                     ) {
-                        Button {
-                            showAccessKeyID.toggle()
-                        } label: {
-                            Image(systemName: showAccessKeyID ? "eye.slash" : "eye")
-                                .font(.system(size: 12))
-                                .frame(width: 24, height: 20)
+                        HStack(spacing: 6) {
+                            if !credentialState.accessKeyID.loadState.isLoaded {
+                                Button(credentialState.accessKeyID.loadState.isLoadFailed ? "重试" : "读取") {
+                                    _ = loadAccessKeyIDOnDemand()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("按需从系统钥匙串读取 Access Key ID")
+                            }
+
+                            Button {
+                                toggleShowAccessKeyID()
+                            } label: {
+                                Image(systemName: showAccessKeyID ? "eye.slash" : "eye")
+                                    .font(.system(size: 12))
+                                    .frame(width: 24, height: 20)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help(showAccessKeyID ? "隐藏 Access Key ID" : "显示 Access Key ID")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help(showAccessKeyID ? "隐藏 Access Key ID" : "显示 Access Key ID")
                     }
 
                     SettingsCardDivider()
 
                     SettingsInputRow(
                         "Secret Key",
-                        placeholder: "R2 Secret Access Key",
+                        placeholder: secretKeyPlaceholder,
                         text: $secretAccessKey,
                         isMonospaced: true,
                         isSecure: !showSecretAccessKey
                     ) {
-                        Button {
-                            showSecretAccessKey.toggle()
-                        } label: {
-                            Image(systemName: showSecretAccessKey ? "eye.slash" : "eye")
-                                .font(.system(size: 12))
-                                .frame(width: 24, height: 20)
+                        HStack(spacing: 6) {
+                            if !credentialState.secretAccessKey.loadState.isLoaded {
+                                Button(credentialState.secretAccessKey.loadState.isLoadFailed ? "重试" : "读取") {
+                                    _ = loadSecretAccessKeyOnDemand()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .help("按需从系统钥匙串读取 Secret Access Key")
+                            }
+
+                            Button {
+                                toggleShowSecretAccessKey()
+                            } label: {
+                                Image(systemName: showSecretAccessKey ? "eye.slash" : "eye")
+                                    .font(.system(size: 12))
+                                    .frame(width: 24, height: 20)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .help(showSecretAccessKey ? "隐藏 Secret Access Key" : "显示 Secret Access Key")
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help(showSecretAccessKey ? "隐藏 Secret Access Key" : "显示 Secret Access Key")
                     }
                 }
 
@@ -208,7 +254,7 @@ struct MediaHostingEditor: View {
             .padding(24)
         }
         .onAppear {
-            loadFromController()
+            loadFromControllerCacheOnly()
         }
         .onChange(of: settings.isEnabled) { _, _ in
             Task { await persistSilentlyOnToggle() }
@@ -225,26 +271,117 @@ struct MediaHostingEditor: View {
         return trimmed.isEmpty ? fallback : trimmed
     }
 
-    private func loadFromController() {
-        let current = controller.appSettings.mediaHosting
-        settings = current
-        let accessKey = Self.resolvedKeychainKey(
-            current.accessKeyIDKeychainKey,
+    private func resolvedAccessKeychainKey(in source: MediaHostingSettings) -> String {
+        Self.resolvedKeychainKey(
+            source.accessKeyIDKeychainKey,
             fallback: MediaHostingSettings.defaultAccessKeyIDKeychainKey
         )
-        let secretKey = Self.resolvedKeychainKey(
-            current.secretAccessKeyKeychainKey,
+    }
+
+    private func resolvedSecretKeychainKey(in source: MediaHostingSettings) -> String {
+        Self.resolvedKeychainKey(
+            source.secretAccessKeyKeychainKey,
             fallback: MediaHostingSettings.defaultSecretAccessKeyKeychainKey
         )
-        let loadedAccessKeyID = controller.loadKeychainSecret(forKey: accessKey) ?? ""
-        let loadedSecretAccessKey = controller.loadKeychainSecret(forKey: secretKey) ?? ""
-        credentialState.markSaved(accessKeyID: loadedAccessKeyID, secretAccessKey: loadedSecretAccessKey)
-        if accessKeyID != loadedAccessKeyID {
-            accessKeyID = loadedAccessKeyID
+    }
+
+    private func loadFromControllerCacheOnly() {
+        let current = controller.appSettings.mediaHosting
+        settings = current
+        syncCredentialsFromCacheIfLoaded(settings: current)
+    }
+
+    private func syncCredentialsFromCacheIfLoaded(settings source: MediaHostingSettings) {
+        let accessKey = resolvedAccessKeychainKey(in: source)
+        let secretKey = resolvedSecretKeychainKey(in: source)
+
+        if !credentialState.shouldPersistAccessKeyID(currentValue: accessKeyID),
+           let cachedAK = credentialState.accessKeyID.applyCacheLookup(
+               controller.cachedKeychainSecretIfLoaded(forKey: accessKey)
+           ),
+           accessKeyID != cachedAK {
+            accessKeyID = cachedAK
         }
-        if secretAccessKey != loadedSecretAccessKey {
-            secretAccessKey = loadedSecretAccessKey
+
+        if !credentialState.shouldPersistSecretAccessKey(currentValue: secretAccessKey),
+           let cachedSK = credentialState.secretAccessKey.applyCacheLookup(
+               controller.cachedKeychainSecretIfLoaded(forKey: secretKey)
+           ),
+           secretAccessKey != cachedSK {
+            secretAccessKey = cachedSK
         }
+    }
+
+    @discardableResult
+    private func loadAccessKeyIDOnDemand() -> Bool {
+        let key = resolvedAccessKeychainKey(in: settings)
+        let result = controller.loadKeychainSecretResult(forKey: key)
+        if let loaded = credentialState.accessKeyID.applyLoadResult(result) {
+            if !credentialState.shouldPersistAccessKeyID(currentValue: accessKeyID) || accessKeyID.isEmpty {
+                accessKeyID = loaded
+            }
+            if statusIsError {
+                statusMessage = nil
+                statusIsError = false
+            }
+            return true
+        }
+        if let error = result.error {
+            statusMessage = redactedErrorMessage(error)
+            statusIsError = true
+        }
+        return false
+    }
+
+    @discardableResult
+    private func loadSecretAccessKeyOnDemand() -> Bool {
+        let key = resolvedSecretKeychainKey(in: settings)
+        let result = controller.loadKeychainSecretResult(forKey: key)
+        if let loaded = credentialState.secretAccessKey.applyLoadResult(result) {
+            if !credentialState.shouldPersistSecretAccessKey(currentValue: secretAccessKey) || secretAccessKey.isEmpty {
+                secretAccessKey = loaded
+            }
+            if statusIsError {
+                statusMessage = nil
+                statusIsError = false
+            }
+            return true
+        }
+        if let error = result.error {
+            statusMessage = redactedErrorMessage(error)
+            statusIsError = true
+        }
+        return false
+    }
+
+    private func toggleShowAccessKeyID() {
+        if showAccessKeyID {
+            showAccessKeyID = false
+            return
+        }
+        if !credentialState.accessKeyID.loadState.isLoaded,
+           !credentialState.shouldPersistAccessKeyID(currentValue: accessKeyID) {
+            if loadAccessKeyIDOnDemand() {
+                showAccessKeyID = true
+            }
+            return
+        }
+        showAccessKeyID = true
+    }
+
+    private func toggleShowSecretAccessKey() {
+        if showSecretAccessKey {
+            showSecretAccessKey = false
+            return
+        }
+        if !credentialState.secretAccessKey.loadState.isLoaded,
+           !credentialState.shouldPersistSecretAccessKey(currentValue: secretAccessKey) {
+            if loadSecretAccessKeyOnDemand() {
+                showSecretAccessKey = true
+            }
+            return
+        }
+        showSecretAccessKey = true
     }
 
     private func normalizedSettings() -> MediaHostingSettings {
@@ -255,27 +392,35 @@ struct MediaHostingEditor: View {
         resolved.keyPrefix = resolved.keyPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRegion = resolved.region.trimmingCharacters(in: .whitespacesAndNewlines)
         resolved.region = trimmedRegion.isEmpty ? "auto" : trimmedRegion
-        resolved.accessKeyIDKeychainKey = Self.resolvedKeychainKey(
-            resolved.accessKeyIDKeychainKey,
-            fallback: MediaHostingSettings.defaultAccessKeyIDKeychainKey
-        )
-        resolved.secretAccessKeyKeychainKey = Self.resolvedKeychainKey(
-            resolved.secretAccessKeyKeychainKey,
-            fallback: MediaHostingSettings.defaultSecretAccessKeyKeychainKey
-        )
+        resolved.accessKeyIDKeychainKey = resolvedAccessKeychainKey(in: resolved)
+        resolved.secretAccessKeyKeychainKey = resolvedSecretKeychainKey(in: resolved)
         return resolved
+    }
+
+    private func pendingSecretsToPersist() -> (accessKeyID: String?, secretAccessKey: String?) {
+        let ak = credentialState.shouldPersistAccessKeyID(currentValue: accessKeyID)
+            ? SecretFieldDirtyTracker.normalize(accessKeyID)
+            : nil
+        let sk = credentialState.shouldPersistSecretAccessKey(currentValue: secretAccessKey)
+            ? SecretFieldDirtyTracker.normalize(secretAccessKey)
+            : nil
+        return (ak, sk)
     }
 
     private func saveConfiguration() async {
         let resolved = normalizedSettings()
         settings = resolved
+        let pending = pendingSecretsToPersist()
         do {
             try await controller.saveMediaHostingConfiguration(
                 resolved,
-                accessKeyID: accessKeyID,
-                secretAccessKey: secretAccessKey
+                accessKeyID: pending.accessKeyID,
+                secretAccessKey: pending.secretAccessKey
             )
-            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+            credentialState.markSaved(
+                accessKeyID: pending.accessKeyID,
+                secretAccessKey: pending.secretAccessKey
+            )
             if resolved.isEnabled && !controller.isMediaHostConfigured {
                 statusMessage = "配置已保存，请补充完整 Endpoint、Bucket、Public URL 与 R2 密钥后再启用测试。"
                 statusIsError = false
@@ -295,19 +440,22 @@ struct MediaHostingEditor: View {
 
         let resolved = normalizedSettings()
         settings = resolved
+        let pending = pendingSecretsToPersist()
         do {
             let summary = try await controller.testMediaHostingConnection(
                 resolved,
-                accessKeyID: accessKeyID,
-                secretAccessKey: secretAccessKey
+                accessKeyID: pending.accessKeyID,
+                secretAccessKey: pending.secretAccessKey
             )
-            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+            credentialState.markSaved(
+                accessKeyID: pending.accessKeyID,
+                secretAccessKey: pending.secretAccessKey
+            )
+            syncCredentialsFromCacheIfLoaded(settings: resolved)
             statusMessage = summary
             statusIsError = false
         } catch {
-            let storedAccessKeyID = controller.loadKeychainSecret(forKey: resolved.accessKeyIDKeychainKey) ?? ""
-            let storedSecretAccessKey = controller.loadKeychainSecret(forKey: resolved.secretAccessKeyKeychainKey) ?? ""
-            credentialState.markSaved(accessKeyID: storedAccessKeyID, secretAccessKey: storedSecretAccessKey)
+            syncCredentialsFromCacheIfLoaded(settings: resolved)
             statusMessage = redactedErrorMessage(error)
             statusIsError = true
         }
@@ -315,23 +463,36 @@ struct MediaHostingEditor: View {
 
     private func persistSilentlyOnToggle() async {
         let resolved = normalizedSettings()
+        let pending = pendingSecretsToPersist()
         if (try? await controller.saveMediaHostingConfiguration(
             resolved,
-            accessKeyID: accessKeyID,
-            secretAccessKey: secretAccessKey
+            accessKeyID: pending.accessKeyID,
+            secretAccessKey: pending.secretAccessKey
         )) != nil {
-            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+            credentialState.markSaved(
+                accessKeyID: pending.accessKeyID,
+                secretAccessKey: pending.secretAccessKey
+            )
         }
     }
 
     private func persistSilentlyOnDisappear() async {
         let resolved = normalizedSettings()
+        let pending = pendingSecretsToPersist()
+        let hasSettingsChanges = resolved != controller.appSettings.mediaHosting
+        guard hasSettingsChanges || pending.accessKeyID != nil || pending.secretAccessKey != nil else {
+            return
+        }
+
         if (try? await controller.saveMediaHostingConfiguration(
             resolved,
-            accessKeyID: accessKeyID,
-            secretAccessKey: secretAccessKey
+            accessKeyID: pending.accessKeyID,
+            secretAccessKey: pending.secretAccessKey
         )) != nil {
-            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+            credentialState.markSaved(
+                accessKeyID: pending.accessKeyID,
+                secretAccessKey: pending.secretAccessKey
+            )
         }
     }
 

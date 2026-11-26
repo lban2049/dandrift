@@ -352,19 +352,26 @@ final class AppController {
     }
 
     /// 保存 Cloudflare R2 图床配置及 Keychain 凭据，并立即重建共享 `AdapterDependencies` 与适配器实例。
+    /// - Parameters:
+    ///   - accessKeyID: 传 `nil` 时保持 Keychain 中原有 Access Key ID 不变，避免未加载占位态误覆盖。
+    ///   - secretAccessKey: 传 `nil` 时保持 Keychain 中原有 Secret Access Key 不变。
     func saveMediaHostingConfiguration(
         _ mediaSettings: MediaHostingSettings,
-        accessKeyID: String,
-        secretAccessKey: String
+        accessKeyID: String?,
+        secretAccessKey: String?
     ) async throws {
-        try saveKeychainSecret(
-            accessKeyID.trimmingCharacters(in: .whitespacesAndNewlines),
-            forKey: mediaSettings.accessKeyIDKeychainKey
-        )
-        try saveKeychainSecret(
-            secretAccessKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            forKey: mediaSettings.secretAccessKeyKeychainKey
-        )
+        if let accessKeyID {
+            try saveKeychainSecret(
+                accessKeyID.trimmingCharacters(in: .whitespacesAndNewlines),
+                forKey: mediaSettings.accessKeyIDKeychainKey
+            )
+        }
+        if let secretAccessKey {
+            try saveKeychainSecret(
+                secretAccessKey.trimmingCharacters(in: .whitespacesAndNewlines),
+                forKey: mediaSettings.secretAccessKeyKeychainKey
+            )
+        }
 
         var updated = appSettings
         updated.mediaHosting = mediaSettings
@@ -373,11 +380,11 @@ final class AppController {
         await refreshMediaHostAndAdapters()
     }
 
-    /// 保存当前 R2 图床配置与凭据后执行轻量上传测试，返回脱敏后的诊断摘要。
+    /// 保存当前 R2 图床配置与已变更凭据后执行轻量上传测试，返回脱敏后的诊断摘要。
     func testMediaHostingConnection(
         _ mediaSettings: MediaHostingSettings,
-        accessKeyID: String,
-        secretAccessKey: String
+        accessKeyID: String?,
+        secretAccessKey: String?
     ) async throws -> String {
         try await saveMediaHostingConfiguration(
             mediaSettings,
@@ -541,10 +548,26 @@ final class AppController {
         )
     }
 
+    /// 仅查询当前进程内 Keychain 内存缓存的 X OAuth 2.0 授权状态，绝不触发系统钥匙串读取。
+    func cachedXCredentialsLookup(for destination: DestinationConfig) -> KeychainCacheLookup {
+        guard destination.kind == .x else {
+            return .knownMissing
+        }
+        return cachedKeychainSecretIfLoaded(forKey: XOAuthPKCE.defaultAccessTokenKeychainKey)
+    }
+
+    /// 按需检查 Keychain 中是否已保存有效的 X OAuth 2.0 Access Token，透传授权取消/失败错误。
+    func checkXCredentialsStatus(for destination: DestinationConfig) -> KeychainReadResult {
+        guard destination.kind == .x else {
+            return .notFound
+        }
+        return loadKeychainSecretResult(forKey: XOAuthPKCE.defaultAccessTokenKeychainKey)
+    }
+
     /// 检查 Keychain 中是否已保存有效的 X OAuth 2.0 Access Token。
     func hasXCredentials(for destination: DestinationConfig) -> Bool {
         guard destination.kind == .x,
-              let token = loadKeychainSecret(forKey: XOAuthPKCE.defaultAccessTokenKeychainKey) else {
+              let token = loadKeychainSecretResult(forKey: XOAuthPKCE.defaultAccessTokenKeychainKey).value else {
             return false
         }
         return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -553,7 +576,7 @@ final class AppController {
     /// 检查 Keychain 中是否已保存 X OAuth 2.0 Refresh Token。
     func hasXRefreshToken(for destination: DestinationConfig) -> Bool {
         guard destination.kind == .x,
-              let token = loadKeychainSecret(forKey: XOAuthPKCE.defaultRefreshTokenKeychainKey) else {
+              let token = loadKeychainSecretResult(forKey: XOAuthPKCE.defaultRefreshTokenKeychainKey).value else {
             return false
         }
         return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -571,12 +594,26 @@ final class AppController {
         }
     }
 
-    func loadKeychainSecret(forKey key: String) -> String? {
+    /// 仅查询当前进程内 Keychain 内存缓存，绝不触发系统读取或授权弹窗。
+    func cachedKeychainSecretIfLoaded(forKey key: String) -> KeychainCacheLookup {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
-            return nil
+            return .knownMissing
         }
-        return try? keychainStore.get(forKey: trimmedKey)
+        return keychainStore.cacheLookup(forKey: trimmedKey)
+    }
+
+    /// 按需读取 Keychain 凭据并透传错误状态，避免将授权拒绝误判为空值。
+    func loadKeychainSecretResult(forKey key: String) -> KeychainReadResult {
+        let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            return .notFound
+        }
+        return keychainStore.readResult(forKey: trimmedKey)
+    }
+
+    func loadKeychainSecret(forKey key: String) -> String? {
+        loadKeychainSecretResult(forKey: key).value
     }
 
     // MARK: - Queue Management
