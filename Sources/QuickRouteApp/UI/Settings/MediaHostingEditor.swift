@@ -7,18 +7,44 @@ struct MediaHostingEditor: View {
     @Bindable var controller: AppController
 
     @State private var settings: MediaHostingSettings
-    @State private var accessKeyID: String = ""
-    @State private var secretAccessKey: String = ""
+    @State private var accessKeyID: String
+    @State private var secretAccessKey: String
+    @State private var credentialState: MediaHostingSecretDirtyState
     @State private var showAccessKeyID = false
     @State private var showSecretAccessKey = false
-    @State private var hasUnsavedSecretEdits = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var isTesting = false
 
     init(controller: AppController) {
         self.controller = controller
-        _settings = State(initialValue: controller.appSettings.mediaHosting)
+        let initial = controller.appSettings.mediaHosting
+        let accessKey = Self.resolvedKeychainKey(
+            initial.accessKeyIDKeychainKey,
+            fallback: MediaHostingSettings.defaultAccessKeyIDKeychainKey
+        )
+        let secretKey = Self.resolvedKeychainKey(
+            initial.secretAccessKeyKeychainKey,
+            fallback: MediaHostingSettings.defaultSecretAccessKeyKeychainKey
+        )
+        let initialAccessKeyID = controller.loadKeychainSecret(forKey: accessKey) ?? ""
+        let initialSecretAccessKey = controller.loadKeychainSecret(forKey: secretKey) ?? ""
+        _settings = State(initialValue: initial)
+        _accessKeyID = State(initialValue: initialAccessKeyID)
+        _secretAccessKey = State(initialValue: initialSecretAccessKey)
+        _credentialState = State(
+            initialValue: MediaHostingSecretDirtyState(
+                savedAccessKeyID: initialAccessKeyID,
+                savedSecretAccessKey: initialSecretAccessKey
+            )
+        )
+    }
+
+    private var hasUnsavedSecretEdits: Bool {
+        credentialState.hasUnsavedSecretEdits(
+            accessKeyID: accessKeyID,
+            secretAccessKey: secretAccessKey
+        )
     }
 
     private var statusBadge: (text: String, color: Color) {
@@ -113,9 +139,6 @@ struct MediaHostingEditor: View {
                         .controlSize(.small)
                         .help(showAccessKeyID ? "隐藏 Access Key ID" : "显示 Access Key ID")
                     }
-                    .onChange(of: accessKeyID) { _, _ in
-                        hasUnsavedSecretEdits = true
-                    }
 
                     SettingsCardDivider()
 
@@ -136,9 +159,6 @@ struct MediaHostingEditor: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help(showSecretAccessKey ? "隐藏 Secret Access Key" : "显示 Secret Access Key")
-                    }
-                    .onChange(of: secretAccessKey) { _, _ in
-                        hasUnsavedSecretEdits = true
                     }
                 }
 
@@ -200,12 +220,31 @@ struct MediaHostingEditor: View {
 
     // MARK: - Helpers
 
+    private static func resolvedKeychainKey(_ key: String, fallback: String) -> String {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
     private func loadFromController() {
         let current = controller.appSettings.mediaHosting
         settings = current
-        accessKeyID = controller.loadKeychainSecret(forKey: current.accessKeyIDKeychainKey) ?? ""
-        secretAccessKey = controller.loadKeychainSecret(forKey: current.secretAccessKeyKeychainKey) ?? ""
-        hasUnsavedSecretEdits = false
+        let accessKey = Self.resolvedKeychainKey(
+            current.accessKeyIDKeychainKey,
+            fallback: MediaHostingSettings.defaultAccessKeyIDKeychainKey
+        )
+        let secretKey = Self.resolvedKeychainKey(
+            current.secretAccessKeyKeychainKey,
+            fallback: MediaHostingSettings.defaultSecretAccessKeyKeychainKey
+        )
+        let loadedAccessKeyID = controller.loadKeychainSecret(forKey: accessKey) ?? ""
+        let loadedSecretAccessKey = controller.loadKeychainSecret(forKey: secretKey) ?? ""
+        credentialState.markSaved(accessKeyID: loadedAccessKeyID, secretAccessKey: loadedSecretAccessKey)
+        if accessKeyID != loadedAccessKeyID {
+            accessKeyID = loadedAccessKeyID
+        }
+        if secretAccessKey != loadedSecretAccessKey {
+            secretAccessKey = loadedSecretAccessKey
+        }
     }
 
     private func normalizedSettings() -> MediaHostingSettings {
@@ -216,12 +255,14 @@ struct MediaHostingEditor: View {
         resolved.keyPrefix = resolved.keyPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedRegion = resolved.region.trimmingCharacters(in: .whitespacesAndNewlines)
         resolved.region = trimmedRegion.isEmpty ? "auto" : trimmedRegion
-        if resolved.accessKeyIDKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolved.accessKeyIDKeychainKey = MediaHostingSettings.defaultAccessKeyIDKeychainKey
-        }
-        if resolved.secretAccessKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            resolved.secretAccessKeyKeychainKey = MediaHostingSettings.defaultSecretAccessKeyKeychainKey
-        }
+        resolved.accessKeyIDKeychainKey = Self.resolvedKeychainKey(
+            resolved.accessKeyIDKeychainKey,
+            fallback: MediaHostingSettings.defaultAccessKeyIDKeychainKey
+        )
+        resolved.secretAccessKeyKeychainKey = Self.resolvedKeychainKey(
+            resolved.secretAccessKeyKeychainKey,
+            fallback: MediaHostingSettings.defaultSecretAccessKeyKeychainKey
+        )
         return resolved
     }
 
@@ -234,7 +275,7 @@ struct MediaHostingEditor: View {
                 accessKeyID: accessKeyID,
                 secretAccessKey: secretAccessKey
             )
-            hasUnsavedSecretEdits = false
+            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
             if resolved.isEnabled && !controller.isMediaHostConfigured {
                 statusMessage = "配置已保存，请补充完整 Endpoint、Bucket、Public URL 与 R2 密钥后再启用测试。"
                 statusIsError = false
@@ -260,10 +301,13 @@ struct MediaHostingEditor: View {
                 accessKeyID: accessKeyID,
                 secretAccessKey: secretAccessKey
             )
-            hasUnsavedSecretEdits = false
+            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
             statusMessage = summary
             statusIsError = false
         } catch {
+            let storedAccessKeyID = controller.loadKeychainSecret(forKey: resolved.accessKeyIDKeychainKey) ?? ""
+            let storedSecretAccessKey = controller.loadKeychainSecret(forKey: resolved.secretAccessKeyKeychainKey) ?? ""
+            credentialState.markSaved(accessKeyID: storedAccessKeyID, secretAccessKey: storedSecretAccessKey)
             statusMessage = redactedErrorMessage(error)
             statusIsError = true
         }
@@ -271,22 +315,24 @@ struct MediaHostingEditor: View {
 
     private func persistSilentlyOnToggle() async {
         let resolved = normalizedSettings()
-        try? await controller.saveMediaHostingConfiguration(
+        if (try? await controller.saveMediaHostingConfiguration(
             resolved,
             accessKeyID: accessKeyID,
             secretAccessKey: secretAccessKey
-        )
-        hasUnsavedSecretEdits = false
+        )) != nil {
+            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+        }
     }
 
     private func persistSilentlyOnDisappear() async {
         let resolved = normalizedSettings()
-        try? await controller.saveMediaHostingConfiguration(
+        if (try? await controller.saveMediaHostingConfiguration(
             resolved,
             accessKeyID: accessKeyID,
             secretAccessKey: secretAccessKey
-        )
-        hasUnsavedSecretEdits = false
+        )) != nil {
+            credentialState.markSaved(accessKeyID: accessKeyID, secretAccessKey: secretAccessKey)
+        }
     }
 
     private func redactedErrorMessage(_ error: Error) -> String {

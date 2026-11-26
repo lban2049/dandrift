@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- 修复设置页（X Buffer / Typefully、flomo 与图床与媒体）进入或切回时误报「有未保存凭据修改」的问题：
+  - `QuickRouteCore` 新增纯 Swift 基线追踪类型 `SecretFieldDirtyTracker`、`XCredentialDirtyState` 与 `MediaHostingSecretDirtyState`，以已保存至 Keychain 的归一化基线实时比对当前输入值，替代 `.onChange` 单向置脏标志。
+  - `XDestinationEditor`、`FlomoDestinationEditor` 与 `MediaHostingEditor` 改为在初始化及 `.onAppear` 同步 Keychain 时同步基线，并在保存/测试成功后推进基线；进入已保存页面或切出再切回不再误触 `.onChange` 标脏，修改后改回原值也会自动消去橙色提示。
+  - 同步补充 `docs/04`、`docs/05`（`TC-UI-10`）与 `SecretFieldDirtyTrackerTests` 单元测试。
+
 ### Changed
 - 取消 4 张图片硬限制并支持浮窗图片拖拽排序：
   - `CapturePanelState` 移除 `maxImages = 4` 与 `imageLimitNotice` 截断逻辑（保留按 `id` 与规范化路径去重），新增 `moveImage(id:toIndex:)` 与 `reorderImage(draggingID:targetID:)` 纯 Swift 排序方法（`.submitting` 阶段禁用重排），调整顺序触发 `300ms` 草稿防抖持久化并在 `restoreDraft()` 中完整按序恢复；新增 `AttachmentStripDragMetrics` 提供纯 Swift 槽位坐标、迟滞跨槽判定与受保护非窗口拖拽区域命中逻辑。

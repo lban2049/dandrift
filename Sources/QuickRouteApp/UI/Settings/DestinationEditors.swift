@@ -335,9 +335,9 @@ struct FlomoDestinationEditor: View {
     @Bindable var controller: AppController
 
     @State private var settings: FlomoDestinationSettings
-    @State private var webhookURL: String = ""
+    @State private var webhookURL: String
+    @State private var webhookTracker: SecretFieldDirtyTracker
     @State private var showSecret = false
-    @State private var hasUnsavedEdits = false
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var isTesting = false
@@ -350,6 +350,13 @@ struct FlomoDestinationEditor: View {
         self.destination = destination
         self.controller = controller
         _settings = State(initialValue: initialSettings)
+        let initialWebhook = controller.loadKeychainSecret(forKey: initialSettings.webhookKeychainKey) ?? ""
+        _webhookURL = State(initialValue: initialWebhook)
+        _webhookTracker = State(initialValue: SecretFieldDirtyTracker(savedValue: initialWebhook))
+    }
+
+    private var hasUnsavedEdits: Bool {
+        webhookTracker.isDirty(currentValue: webhookURL)
     }
 
     var body: some View {
@@ -379,9 +386,6 @@ struct FlomoDestinationEditor: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .help(showSecret ? "隐藏 Webhook URL" : "显示 Webhook URL")
-                    }
-                    .onChange(of: webhookURL) { _, _ in
-                        hasUnsavedEdits = true
                     }
                     .onSubmit {
                         Task { await saveSecretOnly() }
@@ -429,27 +433,31 @@ struct FlomoDestinationEditor: View {
             .padding(24)
         }
         .onAppear {
-            webhookURL = controller.loadKeychainSecret(forKey: settings.webhookKeychainKey) ?? ""
-            hasUnsavedEdits = false
+            let loaded = controller.loadKeychainSecret(forKey: settings.webhookKeychainKey) ?? ""
+            webhookTracker.markSaved(loaded)
+            if webhookURL != loaded {
+                webhookURL = loaded
+            }
         }
         .onDisappear {
             guard controller.destinations.contains(where: { $0.id == destination.id }) else { return }
             if hasUnsavedEdits {
-                let value = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                try? controller.saveKeychainSecret(value, forKey: settings.webhookKeychainKey)
-                hasUnsavedEdits = false
+                let value = SecretFieldDirtyTracker.normalize(webhookURL)
+                if (try? controller.saveKeychainSecret(value, forKey: settings.webhookKeychainKey)) != nil {
+                    webhookTracker.markSaved(value)
+                }
             }
         }
     }
 
     private func saveSecretOnly() async {
-        let trimmed = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = SecretFieldDirtyTracker.normalize(webhookURL)
         do {
             try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
+            webhookTracker.markSaved(trimmed)
             var updated = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
             updated.settings = .flomo(settings)
             await controller.saveDestination(updated)
-            hasUnsavedEdits = false
             statusMessage = trimmed.isEmpty ? "已清除 flomo Webhook" : "Webhook 已保存"
             statusIsError = false
         } catch {
@@ -462,10 +470,10 @@ struct FlomoDestinationEditor: View {
         isTesting = true
         defer { isTesting = false }
 
-        let trimmed = webhookURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = SecretFieldDirtyTracker.normalize(webhookURL)
         do {
             try controller.saveKeychainSecret(trimmed, forKey: settings.webhookKeychainKey)
-            hasUnsavedEdits = false
+            webhookTracker.markSaved(trimmed)
 
             var config = controller.destinations.first(where: { $0.id == destination.id }) ?? destination
             config.settings = .flomo(settings)
@@ -1033,18 +1041,17 @@ struct XDestinationEditor: View {
 
     @State private var settings: XDestinationSettings
     @State private var hasCredentials = false
-    @State private var typefullyAPIKey: String = ""
+    @State private var typefullyAPIKey: String
     @State private var showTypefullyAPIKey = false
-    @State private var hasUnsavedTypefullyKey = false
     @State private var typefullySocialSets: [TypefullySocialSetOption] = []
     @State private var isLoadingTypefullySets = false
     @State private var typefullyFetchError: String?
     @State private var typefullyAccountNotice: String?
     @State private var isTypefullyManualIDExpanded = false
     @State private var typefullyFetchGeneration = 0
-    @State private var bufferAPIKey: String = ""
+    @State private var bufferAPIKey: String
     @State private var showBufferAPIKey = false
-    @State private var hasUnsavedBufferKey = false
+    @State private var credentialState: XCredentialDirtyState
     @State private var bufferChannels: [BufferChannelOption] = []
     @State private var isLoadingBufferChannels = false
     @State private var bufferFetchError: String?
@@ -1064,11 +1071,40 @@ struct XDestinationEditor: View {
         self.destination = destination
         self.controller = controller
         _settings = State(initialValue: initialSettings)
+        let typefullyKey = Self.resolvedKeychainKey(
+            initialSettings.typefullyAPIKeyKeychainKey,
+            fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
+        )
+        let bufferKey = Self.resolvedKeychainKey(
+            initialSettings.bufferAPIKeyKeychainKey,
+            fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
+        )
+        let initialTypefullyValue = controller.loadKeychainSecret(forKey: typefullyKey) ?? ""
+        let initialBufferValue = controller.loadKeychainSecret(forKey: bufferKey) ?? ""
+        _typefullyAPIKey = State(initialValue: initialTypefullyValue)
+        _bufferAPIKey = State(initialValue: initialBufferValue)
+        _credentialState = State(
+            initialValue: XCredentialDirtyState(
+                savedTypefullyKey: initialTypefullyValue,
+                savedBufferKey: initialBufferValue
+            )
+        )
+    }
+
+    private var hasUnsavedTypefullyKey: Bool {
+        credentialState.isTypefullyDirty(currentValue: typefullyAPIKey)
+    }
+
+    private var hasUnsavedBufferKey: Bool {
+        credentialState.isBufferDirty(currentValue: bufferAPIKey)
     }
 
     private var hasUnsavedSecretEdits: Bool {
-        (settings.mode == .typefullyAPI && hasUnsavedTypefullyKey)
-            || (settings.mode == .bufferAPI && hasUnsavedBufferKey)
+        credentialState.hasUnsavedSecretEdits(
+            mode: settings.mode,
+            typefullyKey: typefullyAPIKey,
+            bufferKey: bufferAPIKey
+        )
     }
 
     private var modeDescription: String {
@@ -1268,9 +1304,10 @@ struct XDestinationEditor: View {
                     .controlSize(.small)
                     .help(showTypefullyAPIKey ? "隐藏 API Key" : "显示 API Key")
                 }
-                .onChange(of: typefullyAPIKey) { _, _ in
-                    hasUnsavedTypefullyKey = true
-                    typefullyFetchError = nil
+                .onChange(of: typefullyAPIKey) { _, newValue in
+                    if credentialState.isTypefullyDirty(currentValue: newValue) {
+                        typefullyFetchError = nil
+                    }
                 }
                 .onSubmit {
                     Task { await saveTypefullyKeyAndFetch() }
@@ -1422,9 +1459,10 @@ struct XDestinationEditor: View {
                     .controlSize(.small)
                     .help(showBufferAPIKey ? "隐藏 API Key" : "显示 API Key")
                 }
-                .onChange(of: bufferAPIKey) { _, _ in
-                    hasUnsavedBufferKey = true
-                    bufferFetchError = nil
+                .onChange(of: bufferAPIKey) { _, newValue in
+                    if credentialState.isBufferDirty(currentValue: newValue) {
+                        bufferFetchError = nil
+                    }
                 }
                 .onSubmit {
                     Task { await saveBufferKeyAndFetch() }
@@ -1644,36 +1682,72 @@ struct XDestinationEditor: View {
         hasCredentials = controller.hasXCredentials(for: destination)
     }
 
+    private static func resolvedKeychainKey(_ key: String, fallback: String) -> String {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
     private func loadAPIKeysFromKeychain() {
-        typefullyAPIKey = controller.loadKeychainSecret(forKey: settings.typefullyAPIKeyKeychainKey) ?? ""
-        hasUnsavedTypefullyKey = false
-        bufferAPIKey = controller.loadKeychainSecret(forKey: settings.bufferAPIKeyKeychainKey) ?? ""
-        hasUnsavedBufferKey = false
+        let typefullyKey = Self.resolvedKeychainKey(
+            settings.typefullyAPIKeyKeychainKey,
+            fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
+        )
+        let bufferKey = Self.resolvedKeychainKey(
+            settings.bufferAPIKeyKeychainKey,
+            fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
+        )
+        let loadedTypefully = controller.loadKeychainSecret(forKey: typefullyKey) ?? ""
+        let loadedBuffer = controller.loadKeychainSecret(forKey: bufferKey) ?? ""
+        credentialState.syncFromKeychain(typefullyKey: loadedTypefully, bufferKey: loadedBuffer)
+        if typefullyAPIKey != loadedTypefully {
+            typefullyAPIKey = loadedTypefully
+        }
+        if bufferAPIKey != loadedBuffer {
+            bufferAPIKey = loadedBuffer
+        }
     }
 
     private func saveActiveSecrets() throws {
+        let typefullyKey = Self.resolvedKeychainKey(
+            settings.typefullyAPIKeyKeychainKey,
+            fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
+        )
+        let bufferKey = Self.resolvedKeychainKey(
+            settings.bufferAPIKeyKeychainKey,
+            fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
+        )
         if hasUnsavedTypefullyKey || settings.mode == .typefullyAPI {
-            let trimmedTypefully = typefullyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            try controller.saveKeychainSecret(trimmedTypefully, forKey: settings.typefullyAPIKeyKeychainKey)
-            hasUnsavedTypefullyKey = false
+            let trimmedTypefully = SecretFieldDirtyTracker.normalize(typefullyAPIKey)
+            try controller.saveKeychainSecret(trimmedTypefully, forKey: typefullyKey)
+            credentialState.markTypefullySaved(trimmedTypefully)
         }
         if hasUnsavedBufferKey || settings.mode == .bufferAPI {
-            let trimmedBuffer = bufferAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            try controller.saveKeychainSecret(trimmedBuffer, forKey: settings.bufferAPIKeyKeychainKey)
-            hasUnsavedBufferKey = false
+            let trimmedBuffer = SecretFieldDirtyTracker.normalize(bufferAPIKey)
+            try controller.saveKeychainSecret(trimmedBuffer, forKey: bufferKey)
+            credentialState.markBufferSaved(trimmedBuffer)
         }
     }
 
     private func persistSecretsBestEffort() {
         if hasUnsavedTypefullyKey {
-            let trimmed = typefullyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? controller.saveKeychainSecret(trimmed, forKey: settings.typefullyAPIKeyKeychainKey)
-            hasUnsavedTypefullyKey = false
+            let typefullyKey = Self.resolvedKeychainKey(
+                settings.typefullyAPIKeyKeychainKey,
+                fallback: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey
+            )
+            let trimmed = SecretFieldDirtyTracker.normalize(typefullyAPIKey)
+            if (try? controller.saveKeychainSecret(trimmed, forKey: typefullyKey)) != nil {
+                credentialState.markTypefullySaved(trimmed)
+            }
         }
         if hasUnsavedBufferKey {
-            let trimmed = bufferAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
-            try? controller.saveKeychainSecret(trimmed, forKey: settings.bufferAPIKeyKeychainKey)
-            hasUnsavedBufferKey = false
+            let bufferKey = Self.resolvedKeychainKey(
+                settings.bufferAPIKeyKeychainKey,
+                fallback: XDestinationSettings.defaultBufferAPIKeyKeychainKey
+            )
+            let trimmed = SecretFieldDirtyTracker.normalize(bufferAPIKey)
+            if (try? controller.saveKeychainSecret(trimmed, forKey: bufferKey)) != nil {
+                credentialState.markBufferSaved(trimmed)
+            }
         }
     }
 
