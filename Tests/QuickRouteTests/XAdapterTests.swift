@@ -711,30 +711,34 @@ struct XAdapterTests {
         #expect(try env.keychain.get(forKey: XOAuthPKCE.defaultAccessTokenKeychainKey) == Self.refreshedAccessToken)
     }
 
-    // MARK: - Additional Boundary Checks
+    // MARK: - Additional Boundary Checks & >4 Images Support
 
-    @Test("Rejects empty payload and >4 images cleanly")
-    func rejectsEmptyPayloadAndExcessiveImages() async throws {
+    @Test("Rejects empty payload and uploads >4 images without client-side cap in BYOK mode")
+    func rejectsEmptyPayloadAndUploadsOverFourImages() async throws {
         let env = try makeAdapter(mode: .oauth2PKCE)
         await #expect(throws: AdapterError.emptyPayload) {
             _ = try await env.adapter.send(payload: CapturePayload(text: "   \n  "))
         }
 
-        let tempDir = try TestTempDirectory(prefix: "x-max-images")
+        let tempDir = try TestTempDirectory(prefix: "x-over-four-images")
+        defer { tempDir.cleanup() }
         let images = try (1...5).map { index in
             try createTempImage(in: tempDir, name: "img-\(index).png", bytes: [UInt8(index)])
         }
 
-        do {
-            _ = try await env.adapter.send(payload: CapturePayload(text: "Too many images", images: images))
-            Issue.record("Expected AdapterError.mediaUploadFailed for >4 images")
-        } catch let error as AdapterError {
-            guard case .mediaUploadFailed = error else {
-                Issue.record("Expected mediaUploadFailed, got \(error)")
-                return
-            }
+        for index in 1...5 {
+            env.transport.enqueue(statusCode: 200, bodyString: #"{"data":{"id":"media-\#(index)"}}"#)
         }
-        #expect(env.transport.recordedRequests.isEmpty)
+        env.transport.enqueue(statusCode: 201, bodyString: #"{"data":{"id":"tweet-5-imgs"}}"#)
+
+        let receipt = try await env.adapter.send(payload: CapturePayload(text: "Five images", images: images))
+        #expect(receipt.status == .published(remoteURL: URL(string: "https://x.com/i/web/status/tweet-5-imgs")))
+        #expect(env.transport.recordedRequests.count == 6)
+
+        let tweetReq = try #require(env.transport.recordedRequests.last)
+        let tweetJSON = try decodeJSONObject(from: tweetReq)
+        let mediaObj = try #require(tweetJSON["media"] as? [String: Any])
+        #expect(mediaObj["media_ids"] as? [String] == ["media-1", "media-2", "media-3", "media-4", "media-5"])
     }
 
     // MARK: - TC-X-09: Typefully 配置校验与连接测试
@@ -883,7 +887,7 @@ struct XAdapterTests {
 
     // MARK: - TC-X-11: Typefully 预签名两步传图与异常脱敏
 
-    @Test("TC-X-11: Typefully uploads up to 4 images via presigned PUT without Authorization header and attaches media_ids")
+    @Test("TC-X-11: Typefully uploads >4 images via presigned PUT without Authorization header and attaches media_ids")
     func typefullyPresignedImageUploadAndErrors() async throws {
         let tempDir = try TestTempDirectory(prefix: "typefully-media")
         defer { tempDir.cleanup() }
@@ -946,21 +950,32 @@ struct XAdapterTests {
         let posts = try #require(xObj["posts"] as? [[String: Any]])
         #expect(posts.first?["media_ids"] as? [String] == ["med-uuid-1", "med-uuid-2"])
 
-        // Reject >4 images without making any HTTP calls
-        let tooMany = try (1...5).map { idx in
+        // Upload >4 images (5 images) without client-side interception
+        let fiveImages = try (1...5).map { idx in
             try createTempImage(in: tempDir, name: "extra-\(idx).png", bytes: [UInt8(idx)])
         }
-        let excessEnv = try makeAdapter(mode: .typefullyAPI)
-        do {
-            _ = try await excessEnv.adapter.send(payload: CapturePayload(text: "5 images", images: tooMany))
-            Issue.record("Expected mediaUploadFailed for >4 images")
-        } catch let error as AdapterError {
-            guard case .mediaUploadFailed = error else {
-                Issue.record("Expected mediaUploadFailed, got \(error)")
-                return
-            }
+        let multiEnv = try makeAdapter(mode: .typefullyAPI, typefullyPublishMode: .now)
+        for idx in 1...5 {
+            multiEnv.transport.enqueue(
+                statusCode: 201,
+                bodyString: #"{"media_id":"med-multi-\#(idx)","upload_url":"https://uploads.example.com/s3/multi-\#(idx)"}"#
+            )
+            multiEnv.transport.enqueue(statusCode: 200, bodyString: "")
         }
-        #expect(excessEnv.transport.recordedRequests.isEmpty)
+        multiEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"id":"draft-5","share_url":"https://typefully.com/share/five-ok"}"#
+        )
+        let fiveReceipt = try await multiEnv.adapter.send(payload: CapturePayload(text: "5 images", images: fiveImages))
+        #expect(fiveReceipt.status == .published(remoteURL: URL(string: "https://typefully.com/share/five-ok")))
+        #expect(multiEnv.transport.recordedRequests.count == 11)
+        let multiDraftJSON = try decodeJSONObject(from: try #require(multiEnv.transport.recordedRequests.last))
+        let multiPlatforms = try #require(multiDraftJSON["platforms"] as? [String: Any])
+        let multiXObj = try #require(multiPlatforms["x"] as? [String: Any])
+        let multiPosts = try #require(multiXObj["posts"] as? [[String: Any]])
+        #expect(multiPosts.first?["media_ids"] as? [String] == [
+            "med-multi-1", "med-multi-2", "med-multi-3", "med-multi-4", "med-multi-5"
+        ])
 
         // Presigned PUT failure aborts draft creation and throws mediaUploadFailed
         let putFailEnv = try makeAdapter(mode: .typefullyAPI)
@@ -1268,6 +1283,28 @@ struct XAdapterTests {
         #expect(assets.count == 2)
         #expect((assets[0]["image"] as? [String: Any])?["url"] as? String == "https://cdn.example.com/a.png")
         #expect((assets[1]["image"] as? [String: Any])?["url"] as? String == "https://cdn.example.com/b.png")
+
+        // 1b. MediaHosting configured + >4 images (5 images) -> uploads all without client-side cap
+        let fiveMediaHost = MockMediaHost(isConfigured: true)
+        let fiveImages = try (1...5).map { idx in
+            fiveMediaHost.enqueue(url: URL(string: "https://cdn.example.com/buf-\(idx).png")!)
+            return try createTempImage(in: tempDir, name: "buf-multi-\(idx).png", bytes: [UInt8(idx)])
+        }
+        let fiveBufferEnv = try makeAdapter(mode: .bufferAPI, mediaHost: fiveMediaHost)
+        fiveBufferEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-img-5"}}}}"#
+        )
+        let fiveBufferReceipt = try await fiveBufferEnv.adapter.send(
+            payload: CapturePayload(text: "Buffer with 5 images", images: fiveImages)
+        )
+        #expect(fiveBufferReceipt.status == .published(remoteURL: nil))
+        #expect(fiveMediaHost.uploadedFiles.count == 5)
+        let fiveBodyJSON = try decodeJSONObject(from: try #require(fiveBufferEnv.transport.recordedRequests.first))
+        let fiveVars = try #require(fiveBodyJSON["variables"] as? [String: Any])
+        let fiveInput = try #require(fiveVars["input"] as? [String: Any])
+        let fiveAssets = try #require(fiveInput["assets"] as? [[String: Any]])
+        #expect(fiveAssets.count == 5)
 
         // 2. MediaHosting NOT configured + text + images -> degrades to text-only with .warning
         let unconfiguredEnv = try makeAdapter(

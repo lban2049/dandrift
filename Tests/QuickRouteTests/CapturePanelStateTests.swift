@@ -109,34 +109,48 @@ struct CapturePanelStateTests {
         #expect(try await retryStore.loadDraft() == nil)
     }
 
-    // MARK: - TC-UI-03: Image limit (max 4) and path deduplication
+    // MARK: - TC-UI-03: Unlimited multi-image addition, deduplication, and full draft restore
 
-    @Test("TC-UI-03: Caps attachments at 4 without truncation, shows limit notice, and deduplicates paths")
-    func imageLimitAndPathDeduplication() {
-        let state = CapturePanelState()
-        let img1 = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-1.png"), mimeType: "image/png")
-        let img1Dup = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-1.png"), mimeType: "image/png")
-        let img2 = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-2.png"), mimeType: "image/png")
-        let img3 = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-3.png"), mimeType: "image/png")
-        let img4 = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-4.png"), mimeType: "image/png")
-        let img5 = AttachmentImage(localURL: URL(fileURLWithPath: "/tmp/quickroute-5.png"), mimeType: "image/png")
+    @Test("TC-UI-03: Supports >4 images without truncation, deduplicates by id/path, and restores full order")
+    func imageUnlimitedAdditionDeduplicationAndRestore() async throws {
+        let tempDir = try TestTempDirectory(prefix: "panel-ui-03")
+        defer { tempDir.cleanup() }
 
-        #expect(state.addImage(img1) == true)
-        // Duplicate path should be ignored without bumping count or showing limit error
-        #expect(state.addImage(img1Dup) == false)
-        #expect(state.images.count == 1)
-        #expect(state.imageLimitNotice == nil)
+        let retryStore = RetryQueueStore(directoryURL: tempDir.url)
+        let state = CapturePanelState(
+            retryQueueStore: retryStore,
+            draftDebounceDuration: .milliseconds(20)
+        )
 
-        #expect(state.addImage(img2) == true)
-        #expect(state.addImage(img3) == true)
-        #expect(state.addImage(img4) == true)
-        #expect(state.images == [img1, img2, img3, img4])
-        #expect(state.imageLimitNotice == nil)
+        let imgURLs = try (1...6).map { index in
+            let url = tempDir.fileURL(named: "quickroute-\(index).png")
+            try Data("img-\(index)".utf8).write(to: url)
+            return url
+        }
+        let images = imgURLs.map { AttachmentImage(localURL: $0, mimeType: "image/png") }
+        let duplicateByPath = AttachmentImage(localURL: imgURLs[0], mimeType: "image/png")
+        let duplicateByID = AttachmentImage(
+            id: images[1].id,
+            localURL: tempDir.fileURL(named: "other-path.png"),
+            mimeType: "image/png"
+        )
 
-        // 5th image triggers limit notice and preserves first 4 images intact
-        #expect(state.addImage(img5) == false)
-        #expect(state.images == [img1, img2, img3, img4])
-        #expect(state.imageLimitNotice != nil)
+        #expect(state.addImage(images[0]) == true)
+        #expect(state.addImage(duplicateByPath) == false)
+        #expect(state.addImage(images[1]) == true)
+        #expect(state.addImage(duplicateByID) == false)
+
+        for img in images.dropFirst(2) {
+            #expect(state.addImage(img) == true)
+        }
+        #expect(state.images == images)
+        #expect(state.images.count == 6)
+
+        await state.flushPendingDraftSave()
+
+        let restoredState = CapturePanelState(retryQueueStore: retryStore)
+        await restoredState.restoreDraft()
+        #expect(restoredState.images == images)
     }
 
     // MARK: - TC-UI-04: Private selection remembered, public selection reset (unless disabled)
@@ -449,5 +463,66 @@ struct CapturePanelStateTests {
         // 6. Remove image -> notice clears
         state.removeImage(id: image.id)
         #expect(state.imageDegradedDestinationNames.isEmpty)
+    }
+
+    // MARK: - TC-UI-09: Image reordering & boundary protection
+
+    @Test("TC-UI-09: Reorders images with moveImage/reorderImage, guards boundaries/submitting, and persists debounced draft")
+    func imageReorderingAndPersistence() async throws {
+        let tempDir = try TestTempDirectory(prefix: "panel-ui-09")
+        defer { tempDir.cleanup() }
+
+        let retryStore = RetryQueueStore(directoryURL: tempDir.url)
+        let dests = makeDestinations()
+        let state = CapturePanelState(
+            destinations: [dests.markdown],
+            retryQueueStore: retryStore,
+            draftDebounceDuration: .milliseconds(20)
+        )
+
+        let images = try (1...5).map { index in
+            let url = tempDir.fileURL(named: "reorder-\(index).png")
+            try Data("reorder-\(index)".utf8).write(to: url)
+            return AttachmentImage(localURL: url, mimeType: "image/png")
+        }
+        state.addImages(images)
+        #expect(state.images == images)
+
+        // 1. Move forward: index 0 -> index 3
+        #expect(state.moveImage(id: images[0].id, toIndex: 3) == true)
+        #expect(state.images.map(\.id) == [
+            images[1].id, images[2].id, images[3].id, images[0].id, images[4].id
+        ])
+
+        // 2. Reorder backward via draggingID / targetID: move images[4] to images[1]'s slot (index 0)
+        #expect(state.reorderImage(draggingID: images[4].id, targetID: images[1].id) == true)
+        #expect(state.images.map(\.id) == [
+            images[4].id, images[1].id, images[2].id, images[3].id, images[0].id
+        ])
+
+        // 3. Invalid inputs & no-ops return false and preserve order
+        let expectedOrder = state.images.map(\.id)
+        #expect(state.reorderImage(draggingID: images[4].id, targetID: images[4].id) == false)
+        #expect(state.reorderImage(draggingID: UUID(), targetID: images[1].id) == false)
+        #expect(state.reorderImage(draggingID: images[4].id, targetID: UUID()) == false)
+        #expect(state.moveImage(id: images[4].id, toIndex: 0) == false)
+        #expect(state.moveImage(id: images[4].id, toIndex: -1) == false)
+        #expect(state.moveImage(id: images[4].id, toIndex: 5) == false)
+        #expect(state.moveImage(id: UUID(), toIndex: 1) == false)
+        #expect(state.images.map(\.id) == expectedOrder)
+
+        // 4. Debounced draft persistence captures reordered sequence
+        try await Task.sleep(for: .milliseconds(60))
+        let restored = CapturePanelState(retryQueueStore: retryStore)
+        await restored.restoreDraft()
+        #expect(restored.images.map(\.id) == expectedOrder)
+
+        // 5. Reordering is blocked while submitting
+        state.toggleDestination(id: dests.markdown.id)
+        state.beginSubmitting()
+        #expect(state.phase == .submitting)
+        #expect(state.reorderImage(draggingID: images[4].id, targetID: images[0].id) == false)
+        #expect(state.moveImage(id: images[4].id, toIndex: 2) == false)
+        #expect(state.images.map(\.id) == expectedOrder)
     }
 }

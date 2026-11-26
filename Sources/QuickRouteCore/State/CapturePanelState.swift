@@ -4,7 +4,7 @@ import Observation
 /// 浮窗捕捉面板（`CapturePanel`）的纯 Swift 状态机，严禁依赖 AppKit 或 SwiftUI。
 ///
 /// 负责管理：
-/// - 文本与图片附件状态（最多 `maxImages = 4` 张、路径去重与上限提示）；
+/// - 文本与图片附件状态（无硬张数上限、按 `id`/规范化路径去重与顺序重排）；
 /// - `300ms` 防抖草稿持久化与崩溃恢复；
 /// - 私域记忆与公域重置防误发勾选策略；
 /// - `Esc` / 失焦防丢确认与局部失败后的出口锁定重试状态。
@@ -23,9 +23,6 @@ public final class CapturePanelState {
         case partialFailure(failedCount: Int)
     }
 
-    /// 单条捕捉最多允许附加的图片数量。
-    public static let maxImages = 4
-
     /// 用户输入正文内容；变更后按防抖间隔触发本地恢复草稿落盘。
     public var text: String {
         didSet {
@@ -36,11 +33,8 @@ public final class CapturePanelState {
         }
     }
 
-    /// 当前已附加的图片列表（上限 4 张）。
+    /// 当前已附加的图片列表（按发布/展示顺序排列）。
     public private(set) var images: [AttachmentImage]
-
-    /// 图片超出上限时的提示文案；未超限时为 `nil`。
-    public private(set) var imageLimitNotice: String?
 
     /// 全部已配置的出口列表。
     public private(set) var destinations: [DestinationConfig]
@@ -201,7 +195,6 @@ public final class CapturePanelState {
     ) {
         self.text = ""
         self.images = []
-        self.imageLimitNotice = nil
         self.destinations = destinations
         self.settings = settings
         self.isMediaHostConfigured = isMediaHostConfigured
@@ -248,7 +241,6 @@ public final class CapturePanelState {
         succeededDestinationIDs = []
         failedDestinationErrors = [:]
         pendingDiscardConfirmation = false
-        imageLimitNotice = nil
         phase = .editing
         isClosed = false
         sessionPayloadID = UUID()
@@ -306,7 +298,7 @@ public final class CapturePanelState {
 
     // MARK: - Attachments
 
-    /// 尝试追加单张图片附件；超过 `maxImages`（4）或路径重复时返回 `false` 且不截断已有列表。
+    /// 尝试追加单张图片附件；若 `id` 或规范化路径重复则返回 `false`。
     @discardableResult
     public func addImage(_ image: AttachmentImage) -> Bool {
         let normalizedNewPath = normalizeFileURL(image.localURL)
@@ -317,13 +309,7 @@ public final class CapturePanelState {
             return false
         }
 
-        guard images.count < Self.maxImages else {
-            imageLimitNotice = "最多支持附加 \(Self.maxImages) 张图片。"
-            return false
-        }
-
         images.append(image)
-        imageLimitNotice = nil
         scheduleDraftPersistence()
         return true
     }
@@ -335,6 +321,39 @@ public final class CapturePanelState {
         }
     }
 
+    /// 将指定 `id` 的图片移动到目标下标 `toIndex`，并触发草稿防抖持久化。
+    /// - Returns: 成功调整顺序时返回 `true`；处于提交中、图片不存在、目标越界或下标未变化时返回 `false`。
+    @discardableResult
+    public func moveImage(id: UUID, toIndex targetIndex: Int) -> Bool {
+        guard phase != .submitting else {
+            return false
+        }
+        guard let sourceIndex = images.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        guard targetIndex >= 0, targetIndex < images.count, sourceIndex != targetIndex else {
+            return false
+        }
+
+        let moved = images.remove(at: sourceIndex)
+        images.insert(moved, at: targetIndex)
+        scheduleDraftPersistence()
+        return true
+    }
+
+    /// 将正在拖拽的图片 `draggingID` 移动到目标图片 `targetID` 所在位置，并触发草稿防抖持久化。
+    /// - Returns: 成功换位时返回 `true`；处于提交中、ID 相同或任一图片不存在时返回 `false`。
+    @discardableResult
+    public func reorderImage(draggingID: UUID, targetID: UUID) -> Bool {
+        guard phase != .submitting, draggingID != targetID else {
+            return false
+        }
+        guard let targetIndex = images.firstIndex(where: { $0.id == targetID }) else {
+            return false
+        }
+        return moveImage(id: draggingID, toIndex: targetIndex)
+    }
+
     /// 移除最后一张图片附件（对应 `Cmd+Backspace` 快捷键）。
     @discardableResult
     public func removeLastImage() -> AttachmentImage? {
@@ -342,9 +361,6 @@ public final class CapturePanelState {
             return nil
         }
         let removed = images.removeLast()
-        if images.count < Self.maxImages {
-            imageLimitNotice = nil
-        }
         scheduleDraftPersistence()
         return removed
     }
@@ -354,9 +370,6 @@ public final class CapturePanelState {
         let beforeCount = images.count
         images.removeAll { $0.id == id }
         if images.count != beforeCount {
-            if images.count < Self.maxImages {
-                imageLimitNotice = nil
-            }
             scheduleDraftPersistence()
         }
     }
@@ -502,10 +515,7 @@ public final class CapturePanelState {
 
         suppressDraftDebounce = true
         text = snapshot.text
-        images = Array(snapshot.images.prefix(Self.maxImages))
-        imageLimitNotice = snapshot.images.count > Self.maxImages
-            ? "最多支持附加 \(Self.maxImages) 张图片。"
-            : nil
+        images = snapshot.images
         suppressDraftDebounce = false
     }
 
@@ -598,7 +608,6 @@ public final class CapturePanelState {
         suppressDraftDebounce = true
         text = ""
         images = []
-        imageLimitNotice = nil
         suppressDraftDebounce = false
     }
 

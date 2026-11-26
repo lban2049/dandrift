@@ -539,7 +539,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
     private static let typefullyAPIBaseURL = URL(string: "https://api.typefully.com/v2")!
     private static let bufferGraphQLURL = URL(string: "https://api.buffer.com")!
     private static let webIntentBaseURL = "https://x.com/intent/post"
-    private static let maxImagesPerTweet = 4
 
     private enum ResolvedMode: Sendable {
         case oauth2PKCE(clientID: String, redirectURI: String, accessToken: String)
@@ -804,7 +803,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         config.isPublicChannel
     }
 
-    /// 当前配置是否支持图片附件（OAuth/Typefully 支持最多 4 张直传，Buffer 需 `MediaHosting` 就绪，网页 Intent 支持首图写入剪贴板）。
+    /// 当前配置是否支持图片附件（OAuth/Typefully 支持多图直传，Buffer 需 `MediaHosting` 就绪，网页 Intent 支持首图写入剪贴板）。
     public var supportsImages: Bool {
         guard config.kind == .x, case let .x(settings) = config.settings else {
             return false
@@ -1023,12 +1022,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
         clientID: String,
         initialToken: String
     ) async throws -> PublishReceipt {
-        if payload.images.count > Self.maxImagesPerTweet {
-            throw AdapterError.mediaUploadFailed(
-                reason: "X 单条推文最多支持 \(Self.maxImagesPerTweet) 张图片（当前 \(payload.images.count) 张）。"
-            )
-        }
-
         var currentToken = initialToken
         var mediaIDs: [String] = []
         if !payload.images.isEmpty {
@@ -1396,12 +1389,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
         publishMode: XDestinationSettings.TypefullyPublishMode,
         apiKey: String
     ) async throws -> PublishReceipt {
-        if payload.images.count > Self.maxImagesPerTweet {
-            throw AdapterError.mediaUploadFailed(
-                reason: "X 单条推文最多支持 \(Self.maxImagesPerTweet) 张图片（当前 \(payload.images.count) 张）。"
-            )
-        }
-
         var mediaIDs: [String] = []
         if !payload.images.isEmpty {
             mediaIDs.reserveCapacity(payload.images.count)
@@ -1802,12 +1789,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
 
         if !payload.images.isEmpty {
             if mediaHost.isConfigured {
-                if payload.images.count > Self.maxImagesPerTweet {
-                    throw AdapterError.mediaUploadFailed(
-                        reason: "X 单条推文最多支持 \(Self.maxImagesPerTweet) 张图片（当前 \(payload.images.count) 张）。"
-                    )
-                }
-
                 assetInputs.reserveCapacity(payload.images.count)
                 for image in payload.images {
                     let remoteURL: URL

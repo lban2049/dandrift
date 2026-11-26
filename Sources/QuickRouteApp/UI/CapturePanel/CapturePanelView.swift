@@ -8,6 +8,7 @@ struct CapturePanelView: View {
     @Bindable var controller: AppController
     @State private var editorHeight: CGFloat = CaptureTextEditor.minHeight
     @State private var hoveredImageID: UUID?
+    @State private var draggingImageID: UUID?
     @State private var isDropTargeted = false
 
     private var state: CapturePanelState {
@@ -29,16 +30,6 @@ struct CapturePanelView: View {
             textEditorSection
 
             attachmentStripSection
-
-            if let limitNotice = state.imageLimitNotice {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11))
-                    Text(limitNotice)
-                        .font(.system(size: 12))
-                }
-                .foregroundStyle(.orange)
-            }
 
             destinationChipsSection
 
@@ -90,7 +81,10 @@ struct CapturePanelView: View {
         .onChange(of: state.images.count) { _, _ in
             controller.syncPanelSize()
         }
-        .onChange(of: state.phase) { _, _ in
+        .onChange(of: state.phase) { _, newPhase in
+            if newPhase == .submitting {
+                draggingImageID = nil
+            }
             controller.syncPanelSize()
         }
         .onChange(of: state.pendingDiscardConfirmation) { _, _ in
@@ -261,48 +255,82 @@ struct CapturePanelView: View {
     }
 
     private var attachmentStripSection: some View {
-        HStack(spacing: 10) {
-            ForEach(state.images) { image in
-                attachmentThumbnailCard(for: image)
+        HStack(alignment: .center, spacing: 10) {
+            if !state.images.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(state.images.enumerated()), id: \.element.id) { index, image in
+                            attachmentThumbnailCard(for: image, orderNumber: index + 1)
+                        }
+                    }
+                    .padding(.top, 5)
+                    .padding(.trailing, 5)
+                    .padding(.leading, 1)
+                    .padding(.bottom, 1)
+                }
+                .frame(height: 66)
+                .onDrop(
+                    of: [.plainText],
+                    delegate: AttachmentStripFallbackDropDelegate(
+                        draggingImageID: $draggingImageID,
+                        isSubmitting: state.phase == .submitting
+                    )
+                )
             }
 
-            if state.images.count < CapturePanelState.maxImages {
-                Button {
-                    controller.triggerScreenshotCapture()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "camera.viewfinder")
-                            .font(.system(size: 12))
-                        Text("+ 截图")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(height: state.images.isEmpty ? 30 : 60)
-                    .background(Color.primary.opacity(0.06))
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
-                    )
+            VStack(spacing: 4) {
+                screenshotAddButton
+                if state.images.count > 1 {
+                    Text("共 \(state.images.count) 张")
+                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
                 }
-                .buttonStyle(.plain)
-                .disabled(state.phase == .submitting)
-                .help("框选截图 (\(HotkeyFormatter.displayText(for: .screenshotCapture)))")
             }
+            .padding(.top, state.images.isEmpty ? 0 : 4)
 
             if state.images.isEmpty {
-                Text("支持 Cmd+V 贴图或拖入图片（最多 4 张）")
+                Text("支持 Cmd+V 贴图或拖入图片")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-            }
 
-            Spacer()
+                Spacer()
+            }
+        }
+        .onHover { _ in
+            if draggingImageID != nil && NSEvent.pressedMouseButtons == 0 {
+                draggingImageID = nil
+            }
         }
     }
 
-    private func attachmentThumbnailCard(for image: AttachmentImage) -> some View {
-        ZStack(alignment: .topTrailing) {
+    private var screenshotAddButton: some View {
+        Button {
+            controller.triggerScreenshotCapture()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "camera.viewfinder")
+                    .font(.system(size: 12))
+                Text("+ 截图")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(height: state.images.isEmpty ? 30 : (state.images.count > 1 ? 42 : 60))
+            .background(Color.primary.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(state.phase == .submitting)
+        .help("框选截图 (\(HotkeyFormatter.displayText(for: .screenshotCapture)))")
+    }
+
+    private func attachmentThumbnailCard(for image: AttachmentImage, orderNumber: Int) -> some View {
+        let cardContent = ZStack(alignment: .topTrailing) {
             Button {
                 controller.lightboxImage = image
             } label: {
@@ -319,13 +347,23 @@ struct CapturePanelView: View {
                 .frame(width: 72, height: 60)
                 .background(Color.primary.opacity(0.06))
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(alignment: .bottomLeading) {
+                    Text("\(orderNumber)")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.black.opacity(0.68))
+                        .clipShape(Capsule())
+                        .padding(4)
+                }
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
                 )
             }
             .buttonStyle(.plain)
-            .help("点击查看大图")
+            .help("点击查看大图（可拖拽调整顺序）")
 
             if hoveredImageID == image.id && state.phase != .submitting {
                 Button {
@@ -340,8 +378,35 @@ struct CapturePanelView: View {
                 .help("移除此图片 (⌘⌫ 删除末张)")
             }
         }
+        .opacity(draggingImageID == image.id ? 0.55 : 1.0)
         .onHover { isHovering in
+            if draggingImageID != nil && NSEvent.pressedMouseButtons == 0 {
+                draggingImageID = nil
+            }
             hoveredImageID = isHovering ? image.id : (hoveredImageID == image.id ? nil : hoveredImageID)
+        }
+
+        return Group {
+            if state.phase != .submitting {
+                cardContent
+                    .onDrag {
+                        draggingImageID = image.id
+                        return NSItemProvider(object: image.id.uuidString as NSString)
+                    }
+                    .onDrop(
+                        of: [.plainText],
+                        delegate: ThumbnailReorderDropDelegate(
+                            targetImageID: image.id,
+                            draggingImageID: $draggingImageID,
+                            isSubmitting: false,
+                            onReorder: { draggingID, targetID in
+                                _ = controller.reorderImage(draggingID: draggingID, targetID: targetID)
+                            }
+                        )
+                    )
+            } else {
+                cardContent
+            }
         }
     }
 
@@ -733,5 +798,71 @@ struct CapturePanelView: View {
         }
 
         return accepted
+    }
+}
+
+private struct ThumbnailReorderDropDelegate: DropDelegate {
+    let targetImageID: UUID
+    @Binding var draggingImageID: UUID?
+    let isSubmitting: Bool
+    let onReorder: @MainActor (UUID, UUID) -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        !isSubmitting
+            && draggingImageID != nil
+            && !info.hasItemsConforming(to: [.fileURL, .image])
+    }
+
+    func dropEntered(info: DropInfo) {
+        guard !isSubmitting,
+              let draggingID = draggingImageID,
+              draggingID != targetImageID,
+              !info.hasItemsConforming(to: [.fileURL, .image]) else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.18)) {
+            onReorder(draggingID, targetImageID)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard !isSubmitting,
+              draggingImageID != nil,
+              !info.hasItemsConforming(to: [.fileURL, .image]) else {
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let wasInternalDrag = draggingImageID != nil && !info.hasItemsConforming(to: [.fileURL, .image])
+        draggingImageID = nil
+        return wasInternalDrag
+    }
+}
+
+private struct AttachmentStripFallbackDropDelegate: DropDelegate {
+    @Binding var draggingImageID: UUID?
+    let isSubmitting: Bool
+
+    func validateDrop(info: DropInfo) -> Bool {
+        !isSubmitting
+            && draggingImageID != nil
+            && !info.hasItemsConforming(to: [.fileURL, .image])
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard !isSubmitting,
+              draggingImageID != nil,
+              !info.hasItemsConforming(to: [.fileURL, .image]) else {
+            return DropProposal(operation: .forbidden)
+        }
+        return DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let wasInternalDrag = draggingImageID != nil && !info.hasItemsConforming(to: [.fileURL, .image])
+        draggingImageID = nil
+        return wasInternalDrag
     }
 }

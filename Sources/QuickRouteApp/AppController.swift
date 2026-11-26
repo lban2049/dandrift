@@ -664,6 +664,12 @@ final class AppController {
         }
     }
 
+    /// 按拖拽源与目标缩略图 ID 调整浮窗内图片顺序并触发草稿持久化。
+    @discardableResult
+    func reorderImage(draggingID: UUID, targetID: UUID) -> Bool {
+        panelState.reorderImage(draggingID: draggingID, targetID: targetID)
+    }
+
     func handleEscapeInPanel() {
         if lightboxImage != nil {
             lightboxImage = nil
@@ -1001,7 +1007,7 @@ final class AppController {
             let added = panelState.addImage(attachment)
             if !added {
                 await cleanupUnreferencedTempFiles([url])
-                break
+                continue
             }
         }
     }

@@ -1076,7 +1076,7 @@ struct XDestinationEditor: View {
         case .webIntent:
             return "无需 API Key，打开网页预填正文；带图时自动复制首图"
         case .typefullyAPI:
-            return "通过 Typefully API v2 发推或加入队列（支持最多 4 张图片直传）"
+            return "通过 Typefully API v2 发推或加入队列（支持多图直传）"
         case .bufferAPI:
             return "通过 Buffer GraphQL API 发布或排期（需搭配图床直传图片，否则带图降级仅发文字）"
         case .oauth2PKCE:

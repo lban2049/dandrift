@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 取消 4 张图片硬限制并支持浮窗图片拖拽排序：
+  - `CapturePanelState` 移除 `maxImages = 4` 与 `imageLimitNotice` 截断逻辑（保留按 `id` 与规范化路径去重），新增 `moveImage(id:toIndex:)` 与 `reorderImage(draggingID:targetID:)` 纯 Swift 排序方法（`.submitting` 阶段禁用重排），调整顺序触发 `300ms` 草稿防抖持久化并在 `restoreDraft()` 中完整按序恢复。
+  - `XAdapter` 移除 OAuth 2.0 PKCE、Typefully API v2 与 Buffer GraphQL API 的 `maxImagesPerTweet = 4` 前置数量拦截，交由各平台真实 API 返回并透传错误；更新 `XDestinationEditor` Typefully 文案。
+  - `CapturePanelView` 将图片附件区升级为横向 `ScrollView`（固定右侧保留 `+ 截图` 按钮与多图张数显示），缩略图左下角增加 `1..N` 轻量序号角标，并通过 `DropDelegate` + `draggingImageID` 隔离外部文件拖入实现带平滑动画的内部实时拖拽换位（`phase == .submitting` 时禁用）；`AppController` 新增 `reorderImage(draggingID:targetID:)`。
+  - 同步更新 `docs/01`–`05`、`README.md` 与 `TC-UI-03`、`TC-UI-09`、`TC-X-03`/`11`/`14` 自动化测试。
+
 ### Added
 - 接入 **Cloudflare R2（S3 兼容）** 外部图床并完善带图降级提醒：
   - `MediaHostingSettings` 与 `AppSettings.mediaHosting`（向后兼容 `decodeIfPresent` 解码）：支持配置 R2 `isEnabled`、`endpointURL`、`bucketName`、`publicBaseURL`、`keyPrefix`、`region`（默认 `auto`）与 Keychain 引用键，Access Key ID 与 Secret Access Key 严格经 `KeychainStoring` 隔离存储。
