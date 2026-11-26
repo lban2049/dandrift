@@ -58,6 +58,127 @@ public struct XOAuthTokenResponse: Codable, Equatable, Sendable {
     }
 }
 
+/// Typefully API v2 返回的可用 Social Set 账号选项。
+public struct TypefullySocialSetOption: Identifiable, Equatable, Hashable, Sendable {
+    /// Social Set 唯一标识。
+    public let id: String
+
+    /// 关联 X 账号用户名（不含 `@`）。
+    public let username: String?
+
+    /// 展示名称。
+    public let name: String?
+
+    /// 创建一个 Typefully Social Set 选项。
+    public init(id: String, username: String? = nil, name: String? = nil) {
+        self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUsername = username?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.username = (trimmedUsername?.isEmpty == false) ? trimmedUsername : nil
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.name = (trimmedName?.isEmpty == false) ? trimmedName : nil
+    }
+
+    /// 可读展示名称（如 `Dandrift (@dandrift)`），无名称与用户名时回退 `ID <id>`。
+    public var displayLabel: String {
+        switch (name, username) {
+        case let (name?, username?):
+            return "\(name) (@\(username))"
+        case let (nil, username?):
+            return "@\(username)"
+        case let (name?, nil):
+            return name
+        case (nil, nil):
+            return "ID \(id)"
+        }
+    }
+
+    /// 设置页下拉选择器展示文案（包含名称 / `@username` 与 ID）。
+    public var pickerTitle: String {
+        switch (name, username) {
+        case let (name?, username?):
+            return "\(name) (@\(username)) · \(id)"
+        case let (nil, username?):
+            return "@\(username) · \(id)"
+        case let (name?, nil):
+            return "\(name) · \(id)"
+        case (nil, nil):
+            return "Social Set · \(id)"
+        }
+    }
+}
+
+/// Buffer GraphQL API 返回的可用发布渠道选项。
+public struct BufferChannelOption: Identifiable, Equatable, Hashable, Sendable {
+    /// Buffer Channel 唯一标识。
+    public let id: String
+
+    /// 渠道名或 Handle（如 `@dandrift_x`）。
+    public let name: String?
+
+    /// 渠道展示名称（如 `Dandrift X`）。
+    public let displayName: String?
+
+    /// 平台标识（如 `twitter`、`linkedin`）。
+    public let service: String?
+
+    /// 所属组织名称（可选）。
+    public let organizationName: String?
+
+    /// 创建一个 Buffer 渠道选项。
+    public init(
+        id: String,
+        name: String? = nil,
+        displayName: String? = nil,
+        service: String? = nil,
+        organizationName: String? = nil
+    ) {
+        self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.name = (trimmedName?.isEmpty == false) ? trimmedName : nil
+        let trimmedDisplay = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.displayName = (trimmedDisplay?.isEmpty == false) ? trimmedDisplay : nil
+        let trimmedService = service?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.service = (trimmedService?.isEmpty == false) ? trimmedService : nil
+        let trimmedOrg = organizationName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.organizationName = (trimmedOrg?.isEmpty == false) ? trimmedOrg : nil
+    }
+
+    /// 是否为 X（Buffer 返回 `twitter` 或 `x`）渠道。
+    public var isXChannel: Bool {
+        guard let normalized = service?.lowercased() else {
+            return false
+        }
+        return normalized == "twitter" || normalized == "x"
+    }
+
+    /// 首选展示名称（优先 `displayName`，其次 `name`，回退 `id`）。
+    public var primaryLabel: String {
+        displayName ?? name ?? id
+    }
+
+    /// 平台展示标识（X 渠道统一标记为 `X`）。
+    public var platformBadge: String? {
+        guard let service else {
+            return nil
+        }
+        return isXChannel ? "X" : service
+    }
+
+    /// 设置页下拉选择器展示文案（包含渠道名、平台标识与 ID）。
+    public var pickerTitle: String {
+        let base: String
+        if let platformBadge {
+            base = "\(primaryLabel) [\(platformBadge)]"
+        } else {
+            base = primaryLabel
+        }
+        if let organizationName {
+            return "\(base) · \(organizationName) · \(id)"
+        }
+        return "\(base) · \(id)"
+    }
+}
+
 /// X OAuth 2.0 PKCE 授权辅助工具（供设置页 `ASWebAuthenticationSession` 与适配器共用）。
 public enum XOAuthPKCE: Sendable {
     /// X OAuth 2.0 网页授权端点。
@@ -1125,48 +1246,148 @@ public struct XAdapter: DestinationAdapter, Sendable {
 
     // MARK: - Mode C: Typefully API v2
 
-    private func testTypefullyConnection(socialSetID: String, apiKey: String) async throws -> String {
-        let url = Self.typefullyAPIBaseURL.appendingPathComponent("social-sets")
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-
-        let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
-        try validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
-
-        guard let decoded = try? JSONDecoder().decode(TypefullySocialSetsResponse.self, from: response.body) else {
-            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
-            throw AdapterError.serverError(
-                statusCode: response.statusCode,
-                bodySnippet: snippet.isEmpty ? "Typefully Social Sets 响应解析失败。" : snippet
-            )
+    /// 分页拉取 Typefully API v2 可用 Social Set 列表（使用配置中 Keychain 键对应的 API Key）。
+    public func fetchTypefullySocialSets() async throws -> [TypefullySocialSetOption] {
+        guard config.kind == .x, case let .x(settings) = config.settings else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与 X 适配器不匹配。")
         }
 
-        let results = decoded.results ?? []
-        if let matched = results.first(where: { $0.id == socialSetID }) {
-            let handle = matched.username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let displayName = matched.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let label: String
-            if !handle.isEmpty && !displayName.isEmpty {
-                label = "\(displayName) (@\(handle))"
-            } else if !handle.isEmpty {
-                label = "@\(handle)"
-            } else if !displayName.isEmpty {
-                label = displayName
-            } else {
-                label = "ID \(socialSetID)"
+        let keychainKey = settings.typefullyAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keychainKey.isEmpty else {
+            throw AdapterError.invalidConfiguration(reason: "Typefully API Key Keychain 键名不能为空。")
+        }
+
+        let apiKey = try keychain.get(forKey: keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !apiKey.isEmpty else {
+            throw AdapterError.missingCredential(key: keychainKey)
+        }
+
+        return try await Self.fetchTypefullySocialSets(apiKey: apiKey, httpTransport: httpTransport)
+    }
+
+    /// 使用指定 API Key 分页拉取 Typefully API v2 可用 Social Set 列表（自动沿 `next` 翻页并去重）。
+    public static func fetchTypefullySocialSets(
+        apiKey: String,
+        httpTransport: any HTTPTransport
+    ) async throws -> [TypefullySocialSetOption] {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw AdapterError.missingCredential(key: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey)
+        }
+
+        let maxPages = 50
+        var nextURL: URL? = typefullyAPIBaseURL.appendingPathComponent("social-sets")
+        var visitedURLs = Set<String>()
+        var seenIDs = Set<String>()
+        var collected: [TypefullySocialSetOption] = []
+
+        for _ in 0..<maxPages {
+            guard let currentURL = nextURL else {
+                break
             }
-            return "Typefully 连接成功（Social Set: \(label)）。"
-        }
+            if !visitedURLs.insert(currentURL.absoluteString).inserted {
+                break
+            }
 
-        if decoded.next == nil {
-            throw AdapterError.invalidConfiguration(
-                reason: "未在当前 Typefully 账号下找到 Social Set ID：\(socialSetID)，请检查 ID 是否正确。"
+            var request = URLRequest(url: currentURL)
+            request.httpMethod = "GET"
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+
+            let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [trimmedKey])
+            try validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [trimmedKey])
+
+            guard let decoded = try? JSONDecoder().decode(TypefullySocialSetsResponse.self, from: response.body) else {
+                let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [trimmedKey])
+                throw AdapterError.serverError(
+                    statusCode: response.statusCode,
+                    bodySnippet: snippet.isEmpty ? "Typefully Social Sets 响应解析失败。" : snippet
+                )
+            }
+
+            for item in decoded.results ?? [] {
+                let option = TypefullySocialSetOption(
+                    id: item.id,
+                    username: item.username,
+                    name: item.name
+                )
+                guard !option.id.isEmpty, seenIDs.insert(option.id).inserted else {
+                    continue
+                }
+                collected.append(option)
+            }
+
+            nextURL = try resolveTypefullyNextURL(
+                decoded.next,
+                currentURL: currentURL,
+                statusCode: response.statusCode
             )
         }
 
-        return "Typefully 凭据有效（首页未匹配到 Social Set \(socialSetID)，建议核对 ID）。"
+        return collected
+    }
+
+    /// 当仅存在唯一可用 Typefully Social Set 时返回应自动选中的 ID。
+    public static func preferredAutoSelectedSocialSetID(
+        from options: [TypefullySocialSetOption],
+        currentID: String,
+        replaceUnmatched: Bool = false
+    ) -> String? {
+        guard options.count == 1 else {
+            return nil
+        }
+        let candidateID = options[0].id
+        let trimmedCurrent = currentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedCurrent.isEmpty {
+            return candidateID
+        }
+        if replaceUnmatched && !options.contains(where: { $0.id == trimmedCurrent }) {
+            return candidateID
+        }
+        return nil
+    }
+
+    private static func resolveTypefullyNextURL(
+        _ rawNext: String?,
+        currentURL: URL,
+        statusCode: Int
+    ) throws -> URL? {
+        guard let trimmed = rawNext?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else {
+            return nil
+        }
+
+        guard let resolved = URL(string: trimmed, relativeTo: currentURL)?.absoluteURL,
+              let scheme = resolved.scheme?.lowercased(),
+              scheme == "https" || scheme == "http"
+        else {
+            throw AdapterError.serverError(
+                statusCode: statusCode,
+                bodySnippet: "Typefully 分页链接格式无效。"
+            )
+        }
+
+        let expectedHost = typefullyAPIBaseURL.host?.lowercased()
+        guard resolved.host?.lowercased() == expectedHost else {
+            throw AdapterError.serverError(
+                statusCode: statusCode,
+                bodySnippet: "Typefully 分页链接指向非受信任域名，已中止后续请求。"
+            )
+        }
+        return resolved
+    }
+
+    private func testTypefullyConnection(socialSetID: String, apiKey: String) async throws -> String {
+        let options = try await Self.fetchTypefullySocialSets(apiKey: apiKey, httpTransport: httpTransport)
+        if let matched = options.first(where: { $0.id == socialSetID }) {
+            return "Typefully 连接成功（Social Set: \(matched.displayLabel)）。"
+        }
+
+        throw AdapterError.invalidConfiguration(
+            reason: "未在当前 Typefully 账号下找到 Social Set ID：\(socialSetID)，请检查 ID 是否正确。"
+        )
     }
 
     private func sendViaTypefully(
@@ -1233,7 +1454,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
 
         let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
-        try validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+        try Self.validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
 
         guard let decoded = try? JSONDecoder().decode(TypefullyDraftCreateResponse.self, from: response.body),
               decoded.id != nil || decoded.xPublishedURL != nil || decoded.shareURL != nil || decoded.privateURL != nil
@@ -1408,7 +1629,36 @@ public struct XAdapter: DestinationAdapter, Sendable {
 
     // MARK: - Mode D: Buffer GraphQL API
 
-    private func testBufferConnection(channelID: String, apiKey: String) async throws -> String {
+    /// 拉取 Buffer 账号下所有组织及其可用渠道列表（自动去重并置顶 X/`twitter` 渠道）。
+    public func fetchBufferChannels() async throws -> [BufferChannelOption] {
+        guard config.kind == .x, case let .x(settings) = config.settings else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与 X 适配器不匹配。")
+        }
+
+        let keychainKey = settings.bufferAPIKeyKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keychainKey.isEmpty else {
+            throw AdapterError.invalidConfiguration(reason: "Buffer API Key Keychain 键名不能为空。")
+        }
+
+        let apiKey = try keychain.get(forKey: keychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !apiKey.isEmpty else {
+            throw AdapterError.missingCredential(key: keychainKey)
+        }
+
+        return try await Self.fetchBufferChannels(apiKey: apiKey, httpTransport: httpTransport)
+    }
+
+    /// 使用指定 API Key 查询 Buffer 组织与渠道列表，自动去重并将 X（`twitter`/`x`）渠道置顶排序。
+    public static func fetchBufferChannels(
+        apiKey: String,
+        httpTransport: any HTTPTransport
+    ) async throws -> [BufferChannelOption] {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            throw AdapterError.missingCredential(key: XDestinationSettings.defaultBufferAPIKeyKeychainKey)
+        }
+
         let orgsQuery = """
         query QuickRouteBufferOrganizations {
           account {
@@ -1423,64 +1673,117 @@ public struct XAdapter: DestinationAdapter, Sendable {
         let orgResponse = try await sendBufferGraphQL(
             query: orgsQuery,
             variables: nil,
-            apiKey: apiKey
+            apiKey: trimmedKey,
+            via: httpTransport
         )
 
         guard let decodedOrgs = try? JSONDecoder().decode(BufferOrganizationsResponse.self, from: orgResponse.body) else {
-            let snippet = XHTTPHelpers.sanitizeRawBody(orgResponse.body, secretsToRedact: [apiKey])
+            let snippet = XHTTPHelpers.sanitizeRawBody(orgResponse.body, secretsToRedact: [trimmedKey])
             throw AdapterError.serverError(
                 statusCode: orgResponse.statusCode,
                 bodySnippet: snippet.isEmpty ? "Buffer 组织列表响应解析失败。" : snippet
             )
         }
         if let errors = decodedOrgs.errors, !errors.isEmpty {
-            throw mapBufferGraphQLErrors(errors, statusCode: orgResponse.statusCode, apiKey: apiKey)
+            throw mapBufferGraphQLErrors(errors, statusCode: orgResponse.statusCode, apiKey: trimmedKey)
         }
 
         let organizations = decodedOrgs.data?.account?.organizations ?? []
-        var allChannels: [BufferChannel] = []
+        var seenChannelIDs = Set<String>()
+        var collected: [BufferChannelOption] = []
+
         for org in organizations {
+            let orgChannels: [BufferChannel]
             if let inlineChannels = org.channels {
-                allChannels.append(contentsOf: inlineChannels)
-                continue
-            }
-            let channelsQuery = """
-            query QuickRouteBufferChannels($organizationId: OrganizationId!) {
-              channels(input: { organizationId: $organizationId }) {
-                id
-                name
-                displayName
-                service
-              }
-            }
-            """
-            let chResponse = try await sendBufferGraphQL(
-                query: channelsQuery,
-                variables: ["organizationId": org.id],
-                apiKey: apiKey
-            )
-            guard let decodedChannels = try? JSONDecoder().decode(BufferChannelsResponse.self, from: chResponse.body) else {
-                let snippet = XHTTPHelpers.sanitizeRawBody(chResponse.body, secretsToRedact: [apiKey])
-                throw AdapterError.serverError(
-                    statusCode: chResponse.statusCode,
-                    bodySnippet: snippet.isEmpty ? "Buffer 通道列表响应解析失败。" : snippet
+                orgChannels = inlineChannels
+            } else {
+                let channelsQuery = """
+                query QuickRouteBufferChannels($organizationId: OrganizationId!) {
+                  channels(input: { organizationId: $organizationId }) {
+                    id
+                    name
+                    displayName
+                    service
+                  }
+                }
+                """
+                let chResponse = try await sendBufferGraphQL(
+                    query: channelsQuery,
+                    variables: ["organizationId": org.id],
+                    apiKey: trimmedKey,
+                    via: httpTransport
                 )
+                guard let decodedChannels = try? JSONDecoder().decode(BufferChannelsResponse.self, from: chResponse.body) else {
+                    let snippet = XHTTPHelpers.sanitizeRawBody(chResponse.body, secretsToRedact: [trimmedKey])
+                    throw AdapterError.serverError(
+                        statusCode: chResponse.statusCode,
+                        bodySnippet: snippet.isEmpty ? "Buffer 通道列表响应解析失败。" : snippet
+                    )
+                }
+                if let errors = decodedChannels.errors, !errors.isEmpty {
+                    throw mapBufferGraphQLErrors(errors, statusCode: chResponse.statusCode, apiKey: trimmedKey)
+                }
+                orgChannels = decodedChannels.data?.channels ?? []
             }
-            if let errors = decodedChannels.errors, !errors.isEmpty {
-                throw mapBufferGraphQLErrors(errors, statusCode: chResponse.statusCode, apiKey: apiKey)
+
+            for channel in orgChannels {
+                let option = BufferChannelOption(
+                    id: channel.id,
+                    name: channel.name,
+                    displayName: channel.displayName,
+                    service: channel.service,
+                    organizationName: org.name
+                )
+                guard !option.id.isEmpty, seenChannelIDs.insert(option.id).inserted else {
+                    continue
+                }
+                collected.append(option)
             }
-            allChannels.append(contentsOf: decodedChannels.data?.channels ?? [])
         }
 
+        // Stable partition: pin X (`twitter` / `x`) channels before other platforms.
+        let xChannels = collected.filter(\.isXChannel)
+        let otherChannels = collected.filter { !$0.isXChannel }
+        return xChannels + otherChannels
+    }
+
+    /// 当仅存在唯一可用渠道或唯一可用 X 渠道时返回应自动选中的 ID。
+    public static func preferredAutoSelectedBufferChannelID(
+        from options: [BufferChannelOption],
+        currentID: String,
+        replaceUnmatched: Bool = false
+    ) -> String? {
+        let candidateID: String?
+        if options.count == 1 {
+            candidateID = options[0].id
+        } else {
+            let xChannels = options.filter(\.isXChannel)
+            candidateID = (xChannels.count == 1) ? xChannels[0].id : nil
+        }
+
+        guard let candidateID else {
+            return nil
+        }
+
+        let trimmedCurrent = currentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedCurrent.isEmpty {
+            return candidateID
+        }
+        if replaceUnmatched && !options.contains(where: { $0.id == trimmedCurrent }) {
+            return candidateID
+        }
+        return nil
+    }
+
+    private func testBufferConnection(channelID: String, apiKey: String) async throws -> String {
+        let allChannels = try await Self.fetchBufferChannels(apiKey: apiKey, httpTransport: httpTransport)
+
         if let matched = allChannels.first(where: { $0.id == channelID }) {
-            let label = [matched.displayName, matched.name]
-                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .first(where: { !$0.isEmpty }) ?? channelID
-            let service = matched.service?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let service = matched.service ?? ""
             if service.isEmpty {
-                return "Buffer 连接成功（通道：\(label)）。"
+                return "Buffer 连接成功（通道：\(matched.primaryLabel)）。"
             }
-            return "Buffer 连接成功（通道：\(label)，平台：\(service)）。"
+            return "Buffer 连接成功（通道：\(matched.primaryLabel)，平台：\(service)）。"
         }
 
         throw AdapterError.invalidConfiguration(
@@ -1564,10 +1867,11 @@ public struct XAdapter: DestinationAdapter, Sendable {
             input["assets"] = assetInputs
         }
 
-        let response = try await sendBufferGraphQL(
+        let response = try await Self.sendBufferGraphQL(
             query: mutation,
             variables: ["input": input],
-            apiKey: apiKey
+            apiKey: apiKey,
+            via: httpTransport
         )
 
         guard let decoded = try? JSONDecoder().decode(BufferCreatePostResponse.self, from: response.body) else {
@@ -1579,7 +1883,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
 
         if let errors = decoded.errors, !errors.isEmpty {
-            throw mapBufferGraphQLErrors(errors, statusCode: response.statusCode, apiKey: apiKey)
+            throw Self.mapBufferGraphQLErrors(errors, statusCode: response.statusCode, apiKey: apiKey)
         }
 
         guard let createPost = decoded.data?.createPost else {
@@ -1617,10 +1921,11 @@ public struct XAdapter: DestinationAdapter, Sendable {
         )
     }
 
-    private func sendBufferGraphQL(
+    private static func sendBufferGraphQL(
         query: String,
         variables: [String: Any]?,
-        apiKey: String
+        apiKey: String,
+        via httpTransport: any HTTPTransport
     ) async throws -> HTTPResponseData {
         var request = URLRequest(url: Self.bufferGraphQLURL)
         request.httpMethod = "POST"
@@ -1643,7 +1948,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         return response
     }
 
-    private func mapBufferGraphQLErrors(
+    private static func mapBufferGraphQLErrors(
         _ errors: [BufferGraphQLErrorItem],
         statusCode: Int,
         apiKey: String
@@ -1671,7 +1976,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         return .serverError(statusCode: statusCode, bodySnippet: combined)
     }
 
-    private func validateBearerAPIResponse(
+    private static func validateBearerAPIResponse(
         _ response: HTTPResponseData,
         providerName: String,
         secretsToRedact: [String]

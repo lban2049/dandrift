@@ -441,6 +441,22 @@ final class AppController {
         return try await adapter.testConnection()
     }
 
+    /// 拉取 Typefully API v2 可用的 Social Set 账号列表。
+    func fetchTypefullySocialSets(for destination: DestinationConfig) async throws -> [TypefullySocialSetOption] {
+        guard let adapter = adapterRegistry.makeAdapter(for: destination) as? XAdapter else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与 X 适配器不匹配。")
+        }
+        return try await adapter.fetchTypefullySocialSets()
+    }
+
+    /// 拉取 Buffer GraphQL API 可用的发布渠道列表（已置顶 X 渠道）。
+    func fetchBufferChannels(for destination: DestinationConfig) async throws -> [BufferChannelOption] {
+        guard let adapter = adapterRegistry.makeAdapter(for: destination) as? XAdapter else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与 X 适配器不匹配。")
+        }
+        return try await adapter.fetchBufferChannels()
+    }
+
     /// 发起 X OAuth 2.0 PKCE 授权登录并将 Access/Refresh Token 加密写入 Keychain。
     @discardableResult
     func authorizeXDestination(_ destination: DestinationConfig) async throws -> XOAuthTokenResponse {

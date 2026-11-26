@@ -1032,9 +1032,21 @@ struct XDestinationEditor: View {
     @State private var typefullyAPIKey: String = ""
     @State private var showTypefullyAPIKey = false
     @State private var hasUnsavedTypefullyKey = false
+    @State private var typefullySocialSets: [TypefullySocialSetOption] = []
+    @State private var isLoadingTypefullySets = false
+    @State private var typefullyFetchError: String?
+    @State private var typefullyAccountNotice: String?
+    @State private var isTypefullyManualIDExpanded = false
+    @State private var typefullyFetchGeneration = 0
     @State private var bufferAPIKey: String = ""
     @State private var showBufferAPIKey = false
     @State private var hasUnsavedBufferKey = false
+    @State private var bufferChannels: [BufferChannelOption] = []
+    @State private var isLoadingBufferChannels = false
+    @State private var bufferFetchError: String?
+    @State private var bufferAccountNotice: String?
+    @State private var isBufferManualIDExpanded = false
+    @State private var bufferFetchGeneration = 0
     @State private var statusMessage: String?
     @State private var statusIsError = false
     @State private var isAuthorizing = false
@@ -1143,12 +1155,30 @@ struct XDestinationEditor: View {
         .onAppear {
             refreshCredentialStatus()
             loadAPIKeysFromKeychain()
+            triggerAutoFetchForCurrentModeIfNeeded()
         }
-        .onChange(of: settings.mode) { _, _ in
+        .onChange(of: settings.mode) { _, newMode in
             statusMessage = nil
+            Task { await persistConfig() }
+            if newMode == .typefullyAPI && typefullySocialSets.isEmpty && !trimmedTypefullyAPIKey.isEmpty {
+                Task { await fetchTypefullySets(replaceUnmatched: false) }
+            } else if newMode == .bufferAPI && bufferChannels.isEmpty && !trimmedBufferAPIKey.isEmpty {
+                Task { await fetchBufferChannelsList(replaceUnmatched: false) }
+            }
+        }
+        .onChange(of: settings.typefullySocialSetID) { _, _ in
+            if typefullySocialSets.count > 1 {
+                typefullyAccountNotice = nil
+            }
             Task { await persistConfig() }
         }
         .onChange(of: settings.typefullyPublishMode) { _, _ in
+            Task { await persistConfig() }
+        }
+        .onChange(of: settings.bufferChannelID) { _, _ in
+            if bufferChannels.count > 1 {
+                bufferAccountNotice = nil
+            }
             Task { await persistConfig() }
         }
         .onChange(of: settings.bufferPublishMode) { _, _ in
@@ -1159,6 +1189,58 @@ struct XDestinationEditor: View {
             persistSecretsBestEffort()
             Task { await persistConfig() }
         }
+    }
+
+    private var trimmedTypefullyAPIKey: String {
+        typefullyAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedTypefullySocialSetID: String {
+        settings.typefullySocialSetID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedBufferAPIKey: String {
+        bufferAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedBufferChannelID: String {
+        settings.bufferChannelID.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var typefullyAccountRowSubtitle: String {
+        if isLoadingTypefullySets {
+            return "正在拉取 Social Set 列表..."
+        }
+        if !typefullySocialSets.isEmpty {
+            return "共 \(typefullySocialSets.count) 个可用账号，选择后自动保存 ID"
+        }
+        if typefullyFetchError != nil {
+            return "拉取失败，可重试刷新或展开下方手动输入 ID"
+        }
+        if trimmedTypefullyAPIKey.isEmpty {
+            return "输入并保存 API Key 后自动获取账号列表"
+        }
+        return "点击「获取账号」或「保存配置」拉取可用账号"
+    }
+
+    private var bufferAccountRowSubtitle: String {
+        if isLoadingBufferChannels {
+            return "正在查询组织与渠道列表..."
+        }
+        if !bufferChannels.isEmpty {
+            let xCount = bufferChannels.filter(\.isXChannel).count
+            if xCount > 0 {
+                return "已置顶 \(xCount) 个 X 渠道（共 \(bufferChannels.count) 个），选择后自动保存 ID"
+            }
+            return "共 \(bufferChannels.count) 个可用渠道，选择后自动保存 ID"
+        }
+        if bufferFetchError != nil {
+            return "拉取失败，可重试刷新或展开下方手动输入 ID"
+        }
+        if trimmedBufferAPIKey.isEmpty {
+            return "输入并保存 API Key 后自动获取渠道列表"
+        }
+        return "点击「获取渠道」或「保存配置」拉取可用渠道"
     }
 
     private var typefullyConfigurationSection: some View {
@@ -1184,15 +1266,103 @@ struct XDestinationEditor: View {
                 }
                 .onChange(of: typefullyAPIKey) { _, _ in
                     hasUnsavedTypefullyKey = true
+                    typefullyFetchError = nil
+                }
+                .onSubmit {
+                    Task { await saveTypefullyKeyAndFetch() }
                 }
 
                 SettingsCardDivider()
 
-                SettingsInputRow(
-                    "Social Set ID",
-                    placeholder: "例如：12345",
-                    text: $settings.typefullySocialSetID
-                )
+                SettingsRow(
+                    title: "目标账号",
+                    subtitle: typefullyAccountRowSubtitle
+                ) {
+                    HStack(spacing: 8) {
+                        Picker("Social Set", selection: $settings.typefullySocialSetID) {
+                            if trimmedTypefullySocialSetID.isEmpty {
+                                Text(typefullySocialSets.isEmpty ? "暂无账号" : "请选择账号...")
+                                    .tag("")
+                            }
+                            ForEach(typefullySocialSets) { option in
+                                Text(option.pickerTitle).tag(option.id)
+                            }
+                            if !trimmedTypefullySocialSetID.isEmpty,
+                               !typefullySocialSets.contains(where: { $0.id == trimmedTypefullySocialSetID }) {
+                                Text("已填 ID：\(trimmedTypefullySocialSetID)")
+                                    .tag(settings.typefullySocialSetID)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                        .disabled(
+                            isLoadingTypefullySets
+                                || (typefullySocialSets.isEmpty && trimmedTypefullySocialSetID.isEmpty)
+                        )
+
+                        Button {
+                            Task { await saveTypefullyKeyAndFetch() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isLoadingTypefullySets {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 11))
+                                }
+                                Text(isLoadingTypefullySets ? "获取中" : (typefullySocialSets.isEmpty ? "获取账号" : "刷新"))
+                                    .font(.system(size: 11.5))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isLoadingTypefullySets || trimmedTypefullyAPIKey.isEmpty)
+                        .help("保存 API Key 并拉取 Social Set 列表")
+                    }
+                }
+
+                if let typefullyFetchError {
+                    DiagnosticBanner(message: typefullyFetchError, isError: true)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                }
+
+                SettingsCardDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("已选 Social Set ID")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+
+                        if trimmedTypefullySocialSetID.isEmpty {
+                            Text("未选择")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            Text(trimmedTypefullySocialSetID)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                        }
+
+                        Spacer()
+
+                        if let typefullyAccountNotice {
+                            StatusPill(text: typefullyAccountNotice, color: .green)
+                        }
+                    }
+
+                    DisclosureGroup("手动输入 ID（备用兜底）", isExpanded: $isTypefullyManualIDExpanded) {
+                        TextField("例如：12345", text: $settings.typefullySocialSetID)
+                            .dandriftTextField(monospaced: true)
+                            .padding(.top, 6)
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
 
                 SettingsCardDivider()
 
@@ -1210,7 +1380,7 @@ struct XDestinationEditor: View {
                 }
             }
 
-            Text("API Key 仅保存在 macOS Keychain；可在 Typefully Settings → Integrations 生成密钥并查看 Social Set ID。")
+            Text("API Key 仅保存在 macOS Keychain；保存密钥后将自动拉取可用 Social Set，也可手动展开输入 ID。")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
         }
@@ -1250,15 +1420,112 @@ struct XDestinationEditor: View {
                 }
                 .onChange(of: bufferAPIKey) { _, _ in
                     hasUnsavedBufferKey = true
+                    bufferFetchError = nil
+                }
+                .onSubmit {
+                    Task { await saveBufferKeyAndFetch() }
                 }
 
                 SettingsCardDivider()
 
-                SettingsInputRow(
-                    "Channel ID",
-                    placeholder: "X 通道 ID（如 65f1a2...）",
-                    text: $settings.bufferChannelID
-                )
+                SettingsRow(
+                    title: "目标渠道",
+                    subtitle: bufferAccountRowSubtitle
+                ) {
+                    HStack(spacing: 8) {
+                        let xChannels = bufferChannels.filter(\.isXChannel)
+                        let otherChannels = bufferChannels.filter { !$0.isXChannel }
+
+                        Picker("Channel", selection: $settings.bufferChannelID) {
+                            if trimmedBufferChannelID.isEmpty {
+                                Text(bufferChannels.isEmpty ? "暂无渠道" : "请选择渠道...")
+                                    .tag("")
+                            }
+                            ForEach(xChannels) { option in
+                                Text(option.pickerTitle).tag(option.id)
+                            }
+                            if !xChannels.isEmpty && !otherChannels.isEmpty {
+                                Divider()
+                            }
+                            ForEach(otherChannels) { option in
+                                Text(option.pickerTitle).tag(option.id)
+                            }
+                            if !trimmedBufferChannelID.isEmpty,
+                               !bufferChannels.contains(where: { $0.id == trimmedBufferChannelID }) {
+                                Text("已填 ID：\(trimmedBufferChannelID)")
+                                    .tag(settings.bufferChannelID)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 220)
+                        .disabled(
+                            isLoadingBufferChannels
+                                || (bufferChannels.isEmpty && trimmedBufferChannelID.isEmpty)
+                        )
+
+                        Button {
+                            Task { await saveBufferKeyAndFetch() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                if isLoadingBufferChannels {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.clockwise")
+                                        .font(.system(size: 11))
+                                }
+                                Text(isLoadingBufferChannels ? "获取中" : (bufferChannels.isEmpty ? "获取渠道" : "刷新"))
+                                    .font(.system(size: 11.5))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isLoadingBufferChannels || trimmedBufferAPIKey.isEmpty)
+                        .help("保存 API Key 并拉取 Buffer 渠道列表")
+                    }
+                }
+
+                if let bufferFetchError {
+                    DiagnosticBanner(message: bufferFetchError, isError: true)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                }
+
+                SettingsCardDivider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("已选 Channel ID")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+
+                        if trimmedBufferChannelID.isEmpty {
+                            Text("未选择")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            Text(trimmedBufferChannelID)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(.primary)
+                                .textSelection(.enabled)
+                        }
+
+                        Spacer()
+
+                        if let bufferAccountNotice {
+                            StatusPill(text: bufferAccountNotice, color: .green)
+                        }
+                    }
+
+                    DisclosureGroup("手动输入 ID（备用兜底）", isExpanded: $isBufferManualIDExpanded) {
+                        TextField("X 通道 ID（如 65f1a2...）", text: $settings.bufferChannelID)
+                            .dandriftTextField(monospaced: true)
+                            .padding(.top, 6)
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
 
                 SettingsCardDivider()
 
@@ -1404,6 +1671,8 @@ struct XDestinationEditor: View {
 
     private func currentDestinationConfig() -> DestinationConfig {
         var resolved = settings
+        resolved.typefullySocialSetID = resolved.typefullySocialSetID.trimmingCharacters(in: .whitespacesAndNewlines)
+        resolved.bufferChannelID = resolved.bufferChannelID.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolved.oauthRedirectURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolved.oauthRedirectURI = XDestinationSettings.defaultOAuthRedirectURI
         }
@@ -1422,14 +1691,178 @@ struct XDestinationEditor: View {
         await controller.saveDestination(currentDestinationConfig())
     }
 
+    private func triggerAutoFetchForCurrentModeIfNeeded() {
+        switch settings.mode {
+        case .typefullyAPI where !trimmedTypefullyAPIKey.isEmpty:
+            Task { await fetchTypefullySets(replaceUnmatched: false) }
+        case .bufferAPI where !trimmedBufferAPIKey.isEmpty:
+            Task { await fetchBufferChannelsList(replaceUnmatched: false) }
+        default:
+            break
+        }
+    }
+
+    private func saveTypefullyKeyAndFetch() async {
+        let hadUnsaved = hasUnsavedTypefullyKey
+        do {
+            try saveActiveSecrets()
+            await persistConfig()
+        } catch {
+            typefullyFetchError = redactedMessage(error.localizedDescription, secret: trimmedTypefullyAPIKey)
+            return
+        }
+
+        guard !trimmedTypefullyAPIKey.isEmpty else {
+            typefullySocialSets = []
+            typefullyFetchError = nil
+            typefullyAccountNotice = nil
+            return
+        }
+        await fetchTypefullySets(replaceUnmatched: hadUnsaved)
+    }
+
+    private func saveBufferKeyAndFetch() async {
+        let hadUnsaved = hasUnsavedBufferKey
+        do {
+            try saveActiveSecrets()
+            await persistConfig()
+        } catch {
+            bufferFetchError = redactedMessage(error.localizedDescription, secret: trimmedBufferAPIKey)
+            return
+        }
+
+        guard !trimmedBufferAPIKey.isEmpty else {
+            bufferChannels = []
+            bufferFetchError = nil
+            bufferAccountNotice = nil
+            return
+        }
+        await fetchBufferChannelsList(replaceUnmatched: hadUnsaved)
+    }
+
+    private func fetchTypefullySets(replaceUnmatched: Bool) async {
+        let secret = trimmedTypefullyAPIKey
+        guard !secret.isEmpty else {
+            typefullySocialSets = []
+            typefullyFetchError = nil
+            typefullyAccountNotice = nil
+            return
+        }
+
+        typefullyFetchGeneration += 1
+        let generation = typefullyFetchGeneration
+        isLoadingTypefullySets = true
+        typefullyFetchError = nil
+        typefullyAccountNotice = nil
+
+        defer {
+            if generation == typefullyFetchGeneration {
+                isLoadingTypefullySets = false
+            }
+        }
+
+        do {
+            let options = try await controller.fetchTypefullySocialSets(for: currentDestinationConfig())
+            guard generation == typefullyFetchGeneration else { return }
+            typefullySocialSets = options
+
+            if let autoID = XAdapter.preferredAutoSelectedSocialSetID(
+                from: options,
+                currentID: settings.typefullySocialSetID,
+                replaceUnmatched: replaceUnmatched
+            ) {
+                settings.typefullySocialSetID = autoID
+                await persistConfig()
+                typefullyAccountNotice = "已自动选中唯一账号"
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == typefullyFetchGeneration else { return }
+            typefullyFetchError = redactedMessage(error.localizedDescription, secret: secret)
+        }
+    }
+
+    private func fetchBufferChannelsList(replaceUnmatched: Bool) async {
+        let secret = trimmedBufferAPIKey
+        guard !secret.isEmpty else {
+            bufferChannels = []
+            bufferFetchError = nil
+            bufferAccountNotice = nil
+            return
+        }
+
+        bufferFetchGeneration += 1
+        let generation = bufferFetchGeneration
+        isLoadingBufferChannels = true
+        bufferFetchError = nil
+        bufferAccountNotice = nil
+
+        defer {
+            if generation == bufferFetchGeneration {
+                isLoadingBufferChannels = false
+            }
+        }
+
+        do {
+            let options = try await controller.fetchBufferChannels(for: currentDestinationConfig())
+            guard generation == bufferFetchGeneration else { return }
+            bufferChannels = options
+
+            if let autoID = XAdapter.preferredAutoSelectedBufferChannelID(
+                from: options,
+                currentID: settings.bufferChannelID,
+                replaceUnmatched: replaceUnmatched
+            ) {
+                settings.bufferChannelID = autoID
+                await persistConfig()
+                bufferAccountNotice = options.count == 1 ? "已自动选中唯一渠道" : "已自动选中唯一 X 渠道"
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == bufferFetchGeneration else { return }
+            bufferFetchError = redactedMessage(error.localizedDescription, secret: secret)
+        }
+    }
+
+    private func redactedMessage(_ message: String, secret: String) -> String {
+        guard !secret.isEmpty else {
+            return message
+        }
+        return message
+            .replacingOccurrences(of: "Bearer \(secret)", with: "[REDACTED]")
+            .replacingOccurrences(of: secret, with: "[REDACTED]")
+    }
+
     private func saveAllAndShowStatus() async {
+        let hadUnsavedTypefully = hasUnsavedTypefullyKey
+        let hadUnsavedBuffer = hasUnsavedBufferKey
         do {
             try saveActiveSecrets()
             await persistConfig()
             statusMessage = "X 出口配置已保存"
             statusIsError = false
+
+            if settings.mode == .typefullyAPI {
+                if trimmedTypefullyAPIKey.isEmpty {
+                    typefullySocialSets = []
+                    typefullyFetchError = nil
+                    typefullyAccountNotice = nil
+                } else if hadUnsavedTypefully || typefullySocialSets.isEmpty {
+                    await fetchTypefullySets(replaceUnmatched: hadUnsavedTypefully)
+                }
+            } else if settings.mode == .bufferAPI {
+                if trimmedBufferAPIKey.isEmpty {
+                    bufferChannels = []
+                    bufferFetchError = nil
+                    bufferAccountNotice = nil
+                } else if hadUnsavedBuffer || bufferChannels.isEmpty {
+                    await fetchBufferChannelsList(replaceUnmatched: hadUnsavedBuffer)
+                }
+            }
         } catch {
-            statusMessage = error.localizedDescription
+            statusMessage = redactedMessage(error.localizedDescription, secret: settings.mode == .typefullyAPI ? trimmedTypefullyAPIKey : trimmedBufferAPIKey)
             statusIsError = true
         }
     }
@@ -1447,7 +1880,8 @@ struct XDestinationEditor: View {
             statusMessage = "X 授权成功"
             statusIsError = false
         } catch {
-            statusMessage = error.localizedDescription
+            let activeSecret = settings.mode == .typefullyAPI ? trimmedTypefullyAPIKey : trimmedBufferAPIKey
+            statusMessage = redactedMessage(error.localizedDescription, secret: activeSecret)
             statusIsError = true
         }
     }
@@ -1459,7 +1893,8 @@ struct XDestinationEditor: View {
             statusMessage = "已清除 X 授权"
             statusIsError = false
         } catch {
-            statusMessage = error.localizedDescription
+            let activeSecret = settings.mode == .typefullyAPI ? trimmedTypefullyAPIKey : trimmedBufferAPIKey
+            statusMessage = redactedMessage(error.localizedDescription, secret: activeSecret)
             statusIsError = true
         }
     }
@@ -1480,7 +1915,8 @@ struct XDestinationEditor: View {
             statusMessage = summary
             statusIsError = false
         } catch {
-            statusMessage = error.localizedDescription
+            let activeSecret = settings.mode == .typefullyAPI ? trimmedTypefullyAPIKey : trimmedBufferAPIKey
+            statusMessage = redactedMessage(error.localizedDescription, secret: activeSecret)
             statusIsError = true
         }
     }

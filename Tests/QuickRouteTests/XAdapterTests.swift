@@ -1370,6 +1370,292 @@ struct XAdapterTests {
         let pending = try #require(summary.pendingRetryItem)
         #expect(pending.failedDestinations.map(\.destinationID) == [bufferDest.id])
     }
+
+    // MARK: - TC-X-15: Typefully 账号列表分页拉取与单账号自动选中策略
+
+    @Test("TC-X-15: Typefully fetches paginated social sets, handles auto-select policy, empty list, untrusted next host, and redacts errors")
+    func typefullyFetchSocialSetsAndAutoSelectPolicy() async throws {
+        // 1. Paginated fetch across 2 pages (dedupes overlapping IDs, preserves order, verifies Bearer header)
+        let pagedEnv = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "")
+        pagedEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "results": [
+                { "id": 101, "username": "dandrift_app", "name": "Dandrift Official" },
+                { "id": "102", "username": "personal_x", "name": null }
+              ],
+              "next": "https://api.typefully.com/v2/social-sets?offset=2&limit=2"
+            }
+            """
+        )
+        pagedEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "results": [
+                { "id": "102", "username": "personal_x", "name": null },
+                { "id": 103, "username": null, "name": "Studio Account" }
+              ],
+              "next": null
+            }
+            """
+        )
+
+        let pagedOptions = try await pagedEnv.adapter.fetchTypefullySocialSets()
+        #expect(pagedOptions.count == 3)
+        #expect(pagedOptions.map(\.id) == ["101", "102", "103"])
+        #expect(pagedOptions[0].displayLabel == "Dandrift Official (@dandrift_app)")
+        #expect(pagedOptions[0].pickerTitle.contains("Dandrift Official"))
+        #expect(pagedOptions[0].pickerTitle.contains("@dandrift_app"))
+        #expect(pagedOptions[0].pickerTitle.contains("101"))
+        #expect(pagedOptions[1].displayLabel == "@personal_x")
+        #expect(pagedOptions[2].displayLabel == "Studio Account")
+
+        #expect(pagedEnv.transport.recordedRequests.count == 2)
+        #expect(pagedEnv.transport.recordedRequests[0].url?.absoluteString == "https://api.typefully.com/v2/social-sets")
+        #expect(pagedEnv.transport.recordedRequests[1].url?.absoluteString == "https://api.typefully.com/v2/social-sets?offset=2&limit=2")
+        for req in pagedEnv.transport.recordedRequests {
+            #expect(req.httpMethod == "GET")
+            #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.sampleTypefullyAPIKey)")
+        }
+
+        // 2. testConnection also matches Social Set found on page 2
+        let page2ConnEnv = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "103")
+        page2ConnEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"results":[{"id":101,"username":"first","name":"First"}],"next":"https://api.typefully.com/v2/social-sets?offset=1"}"#
+        )
+        page2ConnEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"results":[{"id":103,"username":"second_x","name":"Second X"}],"next":null}"#
+        )
+        let page2Status = try await page2ConnEnv.adapter.testConnection()
+        #expect(page2Status.contains("Second X"))
+        #expect(page2Status.contains("@second_x"))
+
+        // 3. Single account vs multi-account auto-select policy
+        let singleOption = [TypefullySocialSetOption(id: "555", username: "solo", name: "Solo")]
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: singleOption, currentID: "") == "555")
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: singleOption, currentID: "  ") == "555")
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: singleOption, currentID: "999", replaceUnmatched: false) == nil)
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: singleOption, currentID: "999", replaceUnmatched: true) == "555")
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: singleOption, currentID: "555", replaceUnmatched: true) == nil)
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: pagedOptions, currentID: "") == nil)
+        #expect(XAdapter.preferredAutoSelectedSocialSetID(from: [], currentID: "") == nil)
+
+        // 4. Empty list returns []
+        let emptyEnv = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "")
+        emptyEnv.transport.enqueue(statusCode: 200, bodyString: #"{"results":[],"next":null}"#)
+        let emptyOptions = try await emptyEnv.adapter.fetchTypefullySocialSets()
+        #expect(emptyOptions.isEmpty)
+
+        // 5. Missing API Key throws missingCredential without HTTP request
+        let missingKeyEnv = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "", typefullyAPIKey: nil)
+        await #expect(throws: AdapterError.missingCredential(key: XDestinationSettings.defaultTypefullyAPIKeyKeychainKey)) {
+            _ = try await missingKeyEnv.adapter.fetchTypefullySocialSets()
+        }
+        #expect(missingKeyEnv.transport.recordedRequests.isEmpty)
+
+        // 6. Untrusted foreign next URL must NOT send Bearer token to external host
+        let foreignNextEnv = try makeAdapter(mode: .typefullyAPI, typefullySocialSetID: "")
+        foreignNextEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"results":[{"id":101,"username":"ok","name":"OK"}],"next":"https://evil.example.com/v2/social-sets?p=2"}"#
+        )
+        do {
+            _ = try await foreignNextEnv.adapter.fetchTypefullySocialSets()
+            Issue.record("Expected error when next URL points to untrusted host")
+        } catch let error as AdapterError {
+            guard case .serverError = error else {
+                Issue.record("Expected serverError for untrusted next host, got \(error)")
+                return
+            }
+        }
+        #expect(foreignNextEnv.transport.recordedRequests.count == 1)
+
+        // 7. 401/403 maps to .unauthorized & 500 maps to .serverError, both redacting API key
+        let unauthTransport = MockHTTPTransport()
+        unauthTransport.enqueue(
+            statusCode: 401,
+            bodyString: #"{"detail":"Invalid token Bearer \#(Self.sampleTypefullyAPIKey)"}"#
+        )
+        do {
+            _ = try await XAdapter.fetchTypefullySocialSets(
+                apiKey: Self.sampleTypefullyAPIKey,
+                httpTransport: unauthTransport
+            )
+            Issue.record("Expected unauthorized for 401")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleTypefullyAPIKey))
+            #expect(message.contains("[REDACTED]"))
+        }
+
+        let serverErrTransport = MockHTTPTransport()
+        serverErrTransport.enqueue(
+            statusCode: 500,
+            bodyString: #"{"error":"Crash with key \#(Self.sampleTypefullyAPIKey)"}"#
+        )
+        do {
+            _ = try await XAdapter.fetchTypefullySocialSets(
+                apiKey: Self.sampleTypefullyAPIKey,
+                httpTransport: serverErrTransport
+            )
+            Issue.record("Expected serverError for 500")
+        } catch let error as AdapterError {
+            guard case let .serverError(statusCode, bodySnippet) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(statusCode == 500)
+            #expect(!bodySnippet.contains(Self.sampleTypefullyAPIKey))
+        }
+    }
+
+    // MARK: - TC-X-16: Buffer 渠道列表拉取、X 渠道置顶与单账号自动选中策略
+
+    @Test("TC-X-16: Buffer fetches channels across organizations, pins X channels first, handles auto-select policy, empty list, and redacts errors")
+    func bufferFetchChannelsAndAutoSelectPolicy() async throws {
+        // 1. Multi-org fetch (1 org with GraphQL channels query, 1 org with inline channels, deduped, X pinned first)
+        let env = try makeAdapter(mode: .bufferAPI, bufferChannelID: "")
+        env.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "data": {
+                "account": {
+                  "id": "acc-1",
+                  "organizations": [
+                    { "id": "org-1", "name": "Personal" },
+                    {
+                      "id": "org-2",
+                      "name": "Team",
+                      "channels": [
+                        { "id": "ch-x-2", "name": "@team_x", "displayName": "Team X", "service": "twitter" },
+                        { "id": "ch-li-1", "name": "Dup LI", "displayName": "Dup LI", "service": "linkedin" }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+            """
+        )
+        env.transport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "data": {
+                "channels": [
+                  { "id": "ch-li-1", "name": "My LinkedIn", "displayName": "My LinkedIn", "service": "linkedin" },
+                  { "id": "ch-x-1", "name": "@personal_x", "displayName": "Personal X", "service": "twitter" },
+                  { "id": "ch-th-1", "name": "My Threads", "displayName": null, "service": "threads" }
+                ]
+              }
+            }
+            """
+        )
+
+        let channels = try await env.adapter.fetchBufferChannels()
+        #expect(channels.map(\.id) == ["ch-x-1", "ch-x-2", "ch-li-1", "ch-th-1"])
+        #expect(channels[0].isXChannel == true)
+        #expect(channels[1].isXChannel == true)
+        #expect(channels[2].isXChannel == false)
+        #expect(channels[3].isXChannel == false)
+        #expect(channels[0].platformBadge == "X")
+        #expect(channels[0].pickerTitle.contains("Personal X"))
+        #expect(channels[0].pickerTitle.contains("[X]"))
+        #expect(channels[0].pickerTitle.contains("ch-x-1"))
+        #expect(channels[2].platformBadge == "linkedin")
+        #expect(channels[2].pickerTitle.contains("[linkedin]"))
+        #expect(env.transport.recordedRequests.count == 2)
+
+        // 2. Auto-select policy:
+        //    - single total channel -> auto-select
+        //    - 1 X channel + non-X channels -> auto-select that X channel
+        //    - multiple X channels -> nil
+        let singleNonX = [BufferChannelOption(id: "ch-li-only", name: "LI", service: "linkedin")]
+        #expect(XAdapter.preferredAutoSelectedBufferChannelID(from: singleNonX, currentID: "") == "ch-li-only")
+
+        let oneXPlusOther = [
+            BufferChannelOption(id: "ch-x-only", name: "@solo_x", displayName: "Solo X", service: "twitter"),
+            BufferChannelOption(id: "ch-li-1", name: "LI", service: "linkedin")
+        ]
+        #expect(XAdapter.preferredAutoSelectedBufferChannelID(from: oneXPlusOther, currentID: "") == "ch-x-only")
+        #expect(XAdapter.preferredAutoSelectedBufferChannelID(from: oneXPlusOther, currentID: "manual-id", replaceUnmatched: false) == nil)
+        #expect(XAdapter.preferredAutoSelectedBufferChannelID(from: oneXPlusOther, currentID: "manual-id", replaceUnmatched: true) == "ch-x-only")
+        #expect(XAdapter.preferredAutoSelectedBufferChannelID(from: channels, currentID: "") == nil)
+        #expect(XAdapter.preferredAutoSelectedBufferChannelID(from: [], currentID: "") == nil)
+
+        // 3. Empty organizations returns []
+        let emptyEnv = try makeAdapter(mode: .bufferAPI, bufferChannelID: "")
+        emptyEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"account":{"id":"acc-empty","organizations":[]}}}"#
+        )
+        let emptyChannels = try await emptyEnv.adapter.fetchBufferChannels()
+        #expect(emptyChannels.isEmpty)
+
+        // 4. Missing API Key throws missingCredential without HTTP request
+        let missingKeyEnv = try makeAdapter(mode: .bufferAPI, bufferChannelID: "", bufferAPIKey: nil)
+        await #expect(throws: AdapterError.missingCredential(key: XDestinationSettings.defaultBufferAPIKeyKeychainKey)) {
+            _ = try await missingKeyEnv.adapter.fetchBufferChannels()
+        }
+        #expect(missingKeyEnv.transport.recordedRequests.isEmpty)
+
+        // 5. 401 and GraphQL UNAUTHENTICATED map to .unauthorized & redact API Key
+        let unauthTransport = MockHTTPTransport()
+        unauthTransport.enqueue(
+            statusCode: 403,
+            bodyString: #"{"error":"Forbidden token \#(Self.sampleBufferAPIKey)"}"#
+        )
+        do {
+            _ = try await XAdapter.fetchBufferChannels(
+                apiKey: Self.sampleBufferAPIKey,
+                httpTransport: unauthTransport
+            )
+            Issue.record("Expected unauthorized for 403")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleBufferAPIKey))
+        }
+
+        let gqlUnauthTransport = MockHTTPTransport()
+        gqlUnauthTransport.enqueue(
+            statusCode: 200,
+            bodyString: """
+            {
+              "errors": [
+                {
+                  "message": "Invalid Bearer \(Self.sampleBufferAPIKey)",
+                  "extensions": { "code": "UNAUTHENTICATED" }
+                }
+              ]
+            }
+            """
+        )
+        do {
+            _ = try await XAdapter.fetchBufferChannels(
+                apiKey: Self.sampleBufferAPIKey,
+                httpTransport: gqlUnauthTransport
+            )
+            Issue.record("Expected unauthorized for GraphQL UNAUTHENTICATED")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleBufferAPIKey))
+            #expect(message.contains("[REDACTED]"))
+        }
+    }
 }
 
 private final class ConcurrentRefreshProbe: @unchecked Sendable {

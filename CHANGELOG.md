@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- 优化 X 出口 Typefully 与 Buffer 设置交互体验：
+  - `XAdapter` 新增 Typefully Social Sets 分页拉取（`fetchTypefullySocialSets`，支持 `next` 游标/同源校验）与 Buffer 组织及渠道列表拉取（`fetchBufferChannels`，自动去重并置顶 X/`twitter` 渠道），并复用至连接校验流程；补充单账号自动选中策略辅助方法及完整脱敏错误处理。
+  - `XDestinationEditor` 在 Typefully / Buffer 模式下增加账号下拉选择（`Picker` 展示名称/`@username`/平台标识与 ID）、API Key 保存/打开设置页/点击刷新自动拉取、加载态、单账号自动回填、已选 ID 展示与折叠手动输入兜底、失败脱敏提示。
+  - 补充 `TC-X-15`、`TC-X-16` 规格与全量隔离单元测试。
 - 将快速捕捉主悬浮窗（`CapturePanelView`）中的“出口:”芯片栏由横向 `ScrollView` 改为基于 SwiftUI `Layout` 的自动换行流式平铺（`FlowLayout` + `QuickRouteCore` 纯几何计算 `FlowLayoutMetrics`），使启用 5 个及以上出口时完整平铺展示且可直接点击，并同步优化 `出口:` 标签首行垂直对齐、芯片单行防截断、监听 `state.enabledDestinations` 动态自适应浮窗高度及 `TC-UI-07` 单元测试覆盖。
 
 ### Added
