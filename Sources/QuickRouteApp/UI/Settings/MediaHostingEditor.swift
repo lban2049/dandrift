@@ -65,7 +65,7 @@ struct MediaHostingEditor: View {
 
                     SettingsInputRow(
                         "Bucket",
-                        placeholder: "my-quickroute-media",
+                        placeholder: "my-dandrift-media",
                         text: $settings.bucketName
                     )
 

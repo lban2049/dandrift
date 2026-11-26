@@ -1,4 +1,5 @@
 import AppKit
+import QuickRouteCore
 import SwiftUI
 
 /// 全屏空间兼容的无边框浮动捕捉面板窗口（`NSPanel`）。
@@ -26,6 +27,7 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
 
     private var keyActions: KeyActions
     private var hostingView: NSHostingView<AnyView>?
+    private var nonMovableRects: [CGRect] = []
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
@@ -59,6 +61,24 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
 
     func updateActions(_ actions: KeyActions) {
         self.keyActions = actions
+    }
+
+    /// 更新禁止触发背景拖拽移动窗口的区域（基于根视图顶部原点坐标系）。
+    func updateNonMovableRects(_ rects: [CGRect]) {
+        self.nonMovableRects = rects
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            // 在进入 AppKit 窗口背景拖拽判定前动态关闭交互区（如缩略图条、按钮、芯片）的窗体移动能力
+            isMovableByWindowBackground = !isPointInNonMovableRegion(event.locationInWindow)
+        case .leftMouseUp:
+            isMovableByWindowBackground = true
+        default:
+            break
+        }
+        super.sendEvent(event)
     }
 
     /// 定位到当前鼠标所在屏幕的横向居中、纵向偏上约 22% 处，并依据 SwiftUI 内容自适应高度。
@@ -195,6 +215,29 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
     }
 
     // MARK: - Helpers
+
+    private func isPointInNonMovableRegion(_ windowPoint: NSPoint) -> Bool {
+        guard let hostingView else {
+            return false
+        }
+        var point = hostingView.convert(windowPoint, from: nil)
+        if !hostingView.isFlipped {
+            point.y = hostingView.bounds.height - point.y
+        }
+        let regions = nonMovableRects.map {
+            AttachmentStripDragMetrics.RegionRect(
+                x: Double($0.origin.x),
+                y: Double($0.origin.y),
+                width: Double($0.size.width),
+                height: Double($0.size.height)
+            )
+        }
+        return AttachmentStripDragMetrics.isPointInProtectedRegions(
+            x: Double(point.x),
+            y: Double(point.y),
+            regions: regions
+        )
+    }
 
     private func handleEscapeEvent() {
         if keyActions.isLightboxOpen() {
