@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- 重新设计主悬浮窗（`CapturePanel`）输入框下方的截图与出口控制区布局，保持界面极简紧凑：
+  - **无图态一体化紧凑控制栏**：移除原单独占行且右侧大面积留白的 `+ 截图 + 支持 Cmd+V 贴图或拖入图片` 行以及生硬的 `出口:` 文本前缀，将出口胶囊选择器（改用更轻盈柔和的 `Capsule` 无重边框样式 + `FlowLayout` 自动换行）与右侧 `+ 截图` 胶囊按钮通过极细垂直分隔线整合到同一控制栏中，将 `⌘V 贴图 / 拖入图片` 提示收纳至截图按钮 Tooltip 并补充面板级拖放悬停高亮提示，显著减少垂直杂乱感；
+  - **有图态内嵌附件托盘**：附加 `1~N` 张图片时在输入框与一体化控制栏之间平滑展开柔和圆角卡片托盘（保留缩略图序号角标、悬停删除、点击预览、水平拖拽重排与多图 `共 N 张` 计数），并在托盘下方保持一致的出口与 `+ 截图` 控制栏位置；
+  - 同步在 `CaptureEditorResizeMetrics` 补充紧凑控制栏非编辑区基准高度预算与 `estimatedNonEditorHeight` / `defaultPanelMinHeight`（`CapturePanelWindow` 同步下调最小高度下限以消除多余底部留白），更新 `docs/02`、`docs/03`、`docs/05` 及 `CaptureEditorResizeMetricsTests` / `FlowLayoutMetricsTests`（覆盖 `TC-UI-13`）。
 - 精简主悬浮窗（`CapturePanel`）与设置页出口列表交互，保持主界面简洁：
   - 移除出口选择行胶囊右侧 `⌘1~9` 快捷键角标及设置页侧栏对应顺序角标/提示；
   - 移除底部操作栏左侧 `⌘1~9 出口`、`⌘⇧C 备份`、`⌘⌫ 删图` 三项快捷提示（保留左侧 `Esc 关闭` 与右侧 `发送 (⌘↩)`），并同步移除 `CapturePanelWindow` / `AppController` / `CapturePanelState` 中对应的快捷键拦截与处理逻辑。

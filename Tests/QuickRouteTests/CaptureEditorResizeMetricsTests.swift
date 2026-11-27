@@ -201,4 +201,33 @@ struct CaptureEditorResizeMetricsTests {
         state.beginNewSession(settings: settings)
         #expect(state.manualEditorHeight == 195)
     }
+
+    @Test("TC-UI-13: Compact unified toolbar non-editor height budget and attachment tray height clamping")
+    func compactPanelNonEditorHeightBudget() {
+        #expect(CaptureEditorResizeMetrics.defaultPanelMinHeight == 160)
+        #expect(CaptureEditorResizeMetrics.defaultCompactNonEditorHeight == 172)
+        #expect(CaptureEditorResizeMetrics.defaultAttachmentTrayIncrement == 86)
+
+        let emptyNonEditor = CaptureEditorResizeMetrics.estimatedNonEditorHeight(hasAttachments: false)
+        let attachedNonEditor = CaptureEditorResizeMetrics.estimatedNonEditorHeight(hasAttachments: true)
+        #expect(emptyNonEditor == 172)
+        #expect(attachedNonEditor == 258)
+
+        // Extra banners/rows accumulate cleanly while guarding negative or non-finite inputs
+        #expect(CaptureEditorResizeMetrics.estimatedNonEditorHeight(hasAttachments: false, extraHeight: 32) == 204)
+        #expect(CaptureEditorResizeMetrics.estimatedNonEditorHeight(hasAttachments: false, extraHeight: -20) == 172)
+        #expect(CaptureEditorResizeMetrics.estimatedNonEditorHeight(hasAttachments: true, extraHeight: .nan) == 258)
+
+        // On a compact screen (visible 540 * 0.8 = 432), adding attachments tightens max editor height smoothly
+        let emptyMax = CaptureEditorResizeMetrics.availableMaxHeight(
+            visibleScreenHeight: 540,
+            nonEditorContentHeight: emptyNonEditor
+        )
+        let attachedMax = CaptureEditorResizeMetrics.availableMaxHeight(
+            visibleScreenHeight: 540,
+            nonEditorContentHeight: attachedNonEditor
+        )
+        #expect(emptyMax == 260)
+        #expect(attachedMax == 174)
+    }
 }

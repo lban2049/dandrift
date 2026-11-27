@@ -68,7 +68,7 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
         if isVisible, frame.height > 0 {
             nonEditorHeight = max(120, Double(frame.height - currentEditorHeight))
         } else {
-            nonEditorHeight = 160
+            nonEditorHeight = CaptureEditorResizeMetrics.defaultCompactNonEditorHeight
         }
         return CGFloat(
             CaptureEditorResizeMetrics.availableMaxHeight(
@@ -208,7 +208,8 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
         }
         hostingView.layoutSubtreeIfNeeded()
         let rawSize = hostingView.fittingSize
-        let clampedHeight = min(max(rawSize.height, 190), maxHeight)
+        let minHeight = CGFloat(CaptureEditorResizeMetrics.defaultPanelMinHeight)
+        let clampedHeight = min(max(rawSize.height, minHeight), maxHeight)
         return NSSize(width: Self.panelWidth, height: clampedHeight)
     }
 

@@ -11,6 +11,26 @@ public enum CaptureEditorResizeMetrics {
     /// 用户手动拖拽输入框时允许的默认最大高度（pt）。
     public static let defaultManualMaxHeight: Double = 420
 
+    /// 紧凑一体化控制栏下，无图态面板最小安全高度（pt）。
+    public static let defaultPanelMinHeight: Double = 160
+
+    /// 紧凑一体化控制栏下，无图单行出口态的非编辑区基准占用高度（pt）。
+    public static let defaultCompactNonEditorHeight: Double = 172
+
+    /// 展开有图态内嵌附件托盘后增加的非编辑区占用高度（托盘自身高度 + 垂直间距，pt）。
+    public static let defaultAttachmentTrayIncrement: Double = 86
+
+    /// 估算当前非编辑区占用高度，便于在窗口尚未完成首帧测量时结合附件与附加提示动态收紧最大可拖拽高度。
+    public static func estimatedNonEditorHeight(
+        hasAttachments: Bool,
+        extraHeight: Double = 0
+    ) -> Double {
+        let safeExtra = (extraHeight.isFinite && extraHeight > 0) ? extraHeight : 0
+        return defaultCompactNonEditorHeight
+            + (hasAttachments ? defaultAttachmentTrayIncrement : 0)
+            + safeExtra
+    }
+
     /// 对自动测量出的文本高度按 `[minHeight, autoMaxHeight]` 进行安全夹紧。
     public static func clampAutoHeight(
         _ measuredHeight: Double,

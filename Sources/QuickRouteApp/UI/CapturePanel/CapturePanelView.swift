@@ -7,13 +7,14 @@ import UniformTypeIdentifiers
 struct CapturePanelView: View {
     private static let attachmentStripCoordinateSpaceName = "capturePanelAttachmentStrip"
     private static let thumbnailCardWidth: CGFloat = 72
-    private static let thumbnailCardHeight: CGFloat = 60
+    private static let thumbnailCardHeight: CGFloat = 58
     private static let thumbnailSpacing: CGFloat = 10
     private static let thumbnailLeadingPadding: CGFloat = 1
 
     @Bindable var controller: AppController
     @State private var measuredTextHeight: CGFloat = CaptureTextEditor.minHeight
     @State private var hoveredImageID: UUID?
+    @State private var isScreenshotHovered = false
     @State private var dragSession: ThumbnailDragSession?
     @State private var isDropTargeted = false
 
@@ -41,7 +42,7 @@ struct CapturePanelView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 12) {
             headerBar
 
             if let permissionMessage = controller.permissionGuidanceMessage {
@@ -54,9 +55,11 @@ struct CapturePanelView: View {
 
             textEditorSection
 
-            attachmentStripSection
+            if !state.images.isEmpty {
+                attachmentTraySection
+            }
 
-            destinationChipsSection
+            destinationAndCaptureSection
 
             statusAndFeedbackSection
 
@@ -78,10 +81,15 @@ struct CapturePanelView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
-                    isDropTargeted ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.12),
+                    isDropTargeted ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.12),
                     lineWidth: isDropTargeted ? 2 : 1
                 )
         )
+        .overlay {
+            if isDropTargeted {
+                dropTargetedOverlay
+            }
+        }
         .onDisappear {
             dragSession = nil
         }
@@ -320,43 +328,45 @@ struct CapturePanelView: View {
         )
     }
 
-    private var attachmentStripSection: some View {
-        HStack(alignment: .center, spacing: 10) {
-            if !state.images.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Self.thumbnailSpacing) {
-                        ForEach(Array(state.images.enumerated()), id: \.element.id) { index, image in
-                            attachmentThumbnailCard(for: image, index: index)
-                        }
+    private var attachmentTraySection: some View {
+        HStack(alignment: .center, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Self.thumbnailSpacing) {
+                    ForEach(Array(state.images.enumerated()), id: \.element.id) { index, image in
+                        attachmentThumbnailCard(for: image, index: index)
                     }
-                    .padding(.top, 5)
-                    .padding(.trailing, 5)
-                    .padding(.leading, Self.thumbnailLeadingPadding)
-                    .padding(.bottom, 1)
-                    .coordinateSpace(name: Self.attachmentStripCoordinateSpaceName)
                 }
-                .frame(height: 66)
+                .padding(.top, 5)
+                .padding(.trailing, 5)
+                .padding(.leading, Self.thumbnailLeadingPadding)
+                .padding(.bottom, 2)
+                .coordinateSpace(name: Self.attachmentStripCoordinateSpaceName)
             }
+            .frame(height: 65)
 
-            VStack(spacing: 4) {
-                screenshotAddButton
-                if state.images.count > 1 {
-                    Text("共 \(state.images.count) 张")
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                }
-            }
-            .padding(.top, state.images.isEmpty ? 0 : 4)
-
-            if state.images.isEmpty {
-                Text("支持 Cmd+V 贴图或拖入图片")
-                    .font(.system(size: 11))
+            if state.images.count > 1 {
+                Text("共 \(state.images.count) 张")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
-
-                Spacer()
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(Color.primary.opacity(0.055))
+                    )
+                    .fixedSize()
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.032))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.075), lineWidth: 1)
+        )
     }
 
     private var screenshotAddButton: some View {
@@ -365,23 +375,56 @@ struct CapturePanelView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "camera.viewfinder")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                 Text("+ 截图")
                     .font(.system(size: 12, weight: .medium))
             }
+            .foregroundStyle(Color.primary.opacity(0.86))
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(height: state.images.isEmpty ? 30 : (state.images.count > 1 ? 42 : 60))
-            .background(Color.primary.opacity(0.06))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(Color.primary.opacity(isScreenshotHovered ? 0.105 : 0.055))
             )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        Color.primary.opacity(isScreenshotHovered ? 0.14 : 0.075),
+                        lineWidth: 0.75
+                    )
+            )
+            .fixedSize()
         }
         .buttonStyle(.plain)
         .disabled(state.phase == .submitting)
-        .help("框选截图 (\(HotkeyFormatter.displayText(for: .screenshotCapture)))")
+        .onHover { hovering in
+            isScreenshotHovered = hovering
+        }
+        .animation(.easeOut(duration: 0.12), value: isScreenshotHovered)
+        .help("框选截图 (\(HotkeyFormatter.displayText(for: .screenshotCapture))) · 支持 ⌘V 贴图或拖入图片")
+    }
+
+    private var dropTargetedOverlay: some View {
+        VStack {
+            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "photo.badge.plus")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("松开即可添加图片附件")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
+            .padding(.bottom, 14)
+        }
+        .allowsHitTesting(false)
     }
 
     private func attachmentThumbnailCard(for image: AttachmentImage, index: Int) -> some View {
@@ -536,19 +579,41 @@ struct CapturePanelView: View {
             }
     }
 
-    private var destinationChipsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
-                Text("出口:")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 5)
-                    .fixedSize()
-
-                FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                    ForEach(state.enabledDestinations) { destination in
-                        destinationChip(destination)
+    private var destinationAndCaptureSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 10) {
+                Group {
+                    if state.enabledDestinations.isEmpty {
+                        Text("未启用出口，请在设置中开启")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 5)
+                    } else {
+                        FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                            ForEach(state.enabledDestinations) { destination in
+                                DestinationChipButton(
+                                    destination: destination,
+                                    isSelected: state.isDestinationSelected(destination.id),
+                                    isSucceeded: state.succeededDestinationIDs.contains(destination.id),
+                                    isFailed: state.failedDestinationErrors[destination.id] != nil,
+                                    isSubmitting: state.phase == .submitting,
+                                    isLocked: state.isDestinationLocked(destination.id),
+                                    onToggle: { controller.toggleDestination(id: destination.id) }
+                                )
+                            }
+                        }
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                HStack(alignment: .center, spacing: 8) {
+                    if !state.enabledDestinations.isEmpty {
+                        Capsule()
+                            .fill(Color.primary.opacity(0.12))
+                            .frame(width: 1, height: 14)
+                    }
+
+                    screenshotAddButton
                 }
             }
 
@@ -606,55 +671,6 @@ struct CapturePanelView: View {
             .controlSize(.mini)
             .fixedSize()
         }
-    }
-
-    private func destinationChip(_ destination: DestinationConfig) -> some View {
-        let isSelected = state.isDestinationSelected(destination.id)
-        let isSucceeded = state.succeededDestinationIDs.contains(destination.id)
-        let isFailed = state.failedDestinationErrors[destination.id] != nil
-        let isLocked = state.isDestinationLocked(destination.id)
-
-        return Button {
-            controller.toggleDestination(id: destination.id)
-        } label: {
-            HStack(spacing: 5) {
-                if state.phase == .submitting && isSelected && !isSucceeded {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else if isSucceeded {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                } else if isFailed {
-                    Image(systemName: "exclamationmark.circle.fill")
-                        .font(.system(size: 11))
-                } else {
-                    Image(systemName: DestinationVisuals.iconName(for: destination.kind))
-                        .font(.system(size: 11))
-                }
-
-                Text(destination.name)
-                    .font(.system(size: 12, weight: isSelected || isSucceeded ? .semibold : .regular))
-                    .lineLimit(1)
-
-                if destination.kind == .jike {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.system(size: 10, weight: .medium))
-                        .opacity(0.85)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(chipBackground(isSelected: isSelected, isSucceeded: isSucceeded, isFailed: isFailed))
-            .foregroundStyle(chipForeground(isSelected: isSelected, isSucceeded: isSucceeded, isFailed: isFailed))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(chipBorder(isSelected: isSelected, isSucceeded: isSucceeded, isFailed: isFailed), lineWidth: 1)
-            )
-            .opacity(state.phase == .submitting && isSelected ? 0.8 : 1.0)
-        }
-        .buttonStyle(.plain)
-        .disabled(isLocked)
     }
 
     @ViewBuilder
@@ -856,45 +872,6 @@ struct CapturePanelView: View {
         return "X (Intent)：提交后打开 x.com 发帖页并预填正文"
     }
 
-    private func chipBackground(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
-        if isSucceeded {
-            return Color.green.opacity(0.16)
-        }
-        if isFailed {
-            return Color.red.opacity(0.15)
-        }
-        if isSelected {
-            return Color(nsColor: .labelColor)
-        }
-        return Color.primary.opacity(0.05)
-    }
-
-    private func chipForeground(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
-        if isSucceeded {
-            return .green
-        }
-        if isFailed {
-            return .red
-        }
-        if isSelected {
-            return Color(nsColor: .windowBackgroundColor)
-        }
-        return .primary
-    }
-
-    private func chipBorder(isSelected: Bool, isSucceeded: Bool, isFailed: Bool) -> Color {
-        if isSucceeded {
-            return Color.green.opacity(0.42)
-        }
-        if isFailed {
-            return Color.red.opacity(0.45)
-        }
-        if isSelected {
-            return Color(nsColor: .labelColor)
-        }
-        return Color.primary.opacity(0.11)
-    }
-
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
         var accepted = false
 
@@ -927,6 +904,103 @@ struct CapturePanelView: View {
         }
 
         return accepted
+    }
+}
+
+/// 轻盈精致的出口胶囊开关：采用 `Capsule` 形态、柔和悬停反馈与高对比选中态，避免厚重边框堆砌。
+private struct DestinationChipButton: View {
+    let destination: DestinationConfig
+    let isSelected: Bool
+    let isSucceeded: Bool
+    let isFailed: Bool
+    let isSubmitting: Bool
+    let isLocked: Bool
+    let onToggle: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(spacing: 5) {
+                if isSubmitting && isSelected && !isSucceeded {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else if isSucceeded {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                } else if isFailed {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11))
+                } else {
+                    Image(systemName: DestinationVisuals.iconName(for: destination.kind))
+                        .font(.system(size: 11))
+                }
+
+                Text(destination.name)
+                    .font(.system(size: 12, weight: isSelected || isSucceeded ? .semibold : .regular))
+                    .lineLimit(1)
+
+                if destination.kind == .jike {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 10, weight: .medium))
+                        .opacity(0.82)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(backgroundColor))
+            .foregroundStyle(foregroundColor)
+            .overlay(
+                Capsule()
+                    .strokeBorder(borderColor, lineWidth: 0.75)
+            )
+            .opacity(isSubmitting && isSelected ? 0.8 : 1.0)
+        }
+        .buttonStyle(.plain)
+        .disabled(isLocked)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+
+    private var backgroundColor: Color {
+        if isSucceeded {
+            return Color.green.opacity(0.15)
+        }
+        if isFailed {
+            return Color.red.opacity(0.14)
+        }
+        if isSelected {
+            return Color(nsColor: .labelColor)
+        }
+        return Color.primary.opacity(isHovered && !isLocked ? 0.095 : 0.05)
+    }
+
+    private var foregroundColor: Color {
+        if isSucceeded {
+            return .green
+        }
+        if isFailed {
+            return .red
+        }
+        if isSelected {
+            return Color(nsColor: .windowBackgroundColor)
+        }
+        return Color.primary.opacity(0.84)
+    }
+
+    private var borderColor: Color {
+        if isSucceeded {
+            return Color.green.opacity(0.36)
+        }
+        if isFailed {
+            return Color.red.opacity(0.38)
+        }
+        if isSelected {
+            return Color(nsColor: .labelColor)
+        }
+        return Color.primary.opacity(isHovered && !isLocked ? 0.12 : 0.06)
     }
 }
 

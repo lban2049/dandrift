@@ -112,4 +112,42 @@ struct FlowLayoutMetricsTests {
         #expect(zeroWidthProbe.lineCount == 3)
         #expect(zeroWidthProbe.totalHeight == 25 * 3 + 6 * 2)
     }
+
+    @Test("TC-UI-13: Unified control bar fits typical 3-4 destination capsules on one row beside screenshot action and wraps 5+ cleanly")
+    func unifiedToolbarFlowWidthWithTrailingScreenshotAction() {
+        // 560px panel - 32px horizontal padding = 528px inner width
+        // Minus trailing divider + spacing + "+ 截图" capsule (~96px) = ~432px for FlowLayout
+        let typicalFourChips = [
+            FlowLayoutItemSize(width: 96, height: 26),  // Markdown
+            FlowLayoutItemSize(width: 72, height: 26),  // flomo
+            FlowLayoutItemSize(width: 54, height: 26),  // X
+            FlowLayoutItemSize(width: 102, height: 26)  // Memo Inbox
+        ]
+        // 96 + 6 + 72 + 6 + 54 + 6 + 102 = 342 <= 432 -> single row
+        let singleRow = FlowLayoutMetrics.layout(
+            itemSizes: typicalFourChips,
+            maxWidth: 432,
+            horizontalSpacing: 6,
+            verticalSpacing: 6
+        )
+        #expect(singleRow.lineCount == 1)
+        #expect(singleRow.totalHeight == 26)
+        #expect(singleRow.totalWidth == 342)
+
+        // Adding a 5th chip (68pt) still fits on row 1 (342 + 6 + 68 = 416 <= 432); 6th chip (118pt) wraps onto row 2 cleanly
+        let sixChips = typicalFourChips + [
+            FlowLayoutItemSize(width: 68, height: 26),
+            FlowLayoutItemSize(width: 118, height: 26)
+        ]
+        let wrappedRows = FlowLayoutMetrics.layout(
+            itemSizes: sixChips,
+            maxWidth: 432,
+            horizontalSpacing: 6,
+            verticalSpacing: 6
+        )
+        #expect(wrappedRows.lineCount == 2)
+        #expect(wrappedRows.totalHeight == 26 + 6 + 26)
+        #expect(wrappedRows.placements[4] == FlowLayoutPlacement(x: 348, y: 0, width: 68, height: 26))
+        #expect(wrappedRows.placements[5] == FlowLayoutPlacement(x: 0, y: 32, width: 118, height: 26))
+    }
 }
