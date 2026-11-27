@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- 彻底根治浮窗内拖动图片缩略图仍会误拖动整个窗口的问题：
+  - **根因**：`CapturePanelWindow` 全局启用 `isMovableByWindowBackground = true` 并仅在 `sendEvent(.leftMouseDown)` 动态切换时，AppKit/WindowServer 的窗口背景拖拽判定与 `NSHostingView`/`ScrollView` 子视图默认 `mouseDownCanMoveWindow == true` 及异步 `PreferenceKey` 布局同步存在抢占与竞态，仍会劫持缩略图拖拽。
+  - **修复**：`CapturePanelWindow` 全局永久关闭 `isMovableByWindowBackground = false` 并移除异步 `nonMovableRects` 拦截机制；在 `CapturePanelView` 顶部栏与底部栏的非按钮空白区域引入原生 AppKit `WindowDragHandle`（`NSView.mouseDown(with:)` 显式调用 `window?.performDrag(with:)` 且不重叠任何按钮、不注册拖拽类型以免干扰外部图片拖入），实现“顶部/底部空白区顺畅拖窗”与“缩略图条内拖拽排序/横向滚动/轻点预览 100% 物理隔离”。
+  - 完善 `AttachmentStripDragMetrics` 纯 Swift 抓取偏移与跨槽视觉偏移计算（`grabOffsetInCard`、`visualOffsetX`），并同步更新 `docs/02`–`05` 与 `AttachmentStripDragMetricsTests`。
+
 ### Changed
 - 优化 Keychain 单条聚合存储与设置页按需加载，彻底解决本地签名环境下频繁弹出系统钥匙串授权框与授权取消误清空凭据的问题：
   - `QuickRouteCore` 重构 `KeychainStore` 与 `KeychainStoring`：同一 `service`（按 `QuickRouteEnvironment` 隔离 Dev/Release）下将全部密钥序列化为单个 JSON 字典存入单条主 Vault 记录（`quickroute.vault.secrets.v1`），引入 `NSLock` 保护的进程内内存缓存与 `cacheLookup(forKey:)` 零系统调用查询；对尚未入库的旧版单键记录执行按需惰性单键迁移并清理旧条目；新增 `KeychainBackend` 协议解耦底层 `Security.framework` 实现以便单元测试完全隔离；通过 `KeychainReadResult` 与 `KeychainStoreError.isAuthorizationDenied` 严格区分“未配置（`.notFound`）”与“授权取消/失败（`.failed`）”，避免将 `errSecUserCanceled` / `errSecAuthFailed` 误判为空值。

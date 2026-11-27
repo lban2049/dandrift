@@ -904,10 +904,6 @@ final class AppController {
         }
     }
 
-    func updatePanelNonMovableRects(_ rects: [CGRect]) {
-        panelWindow?.updateNonMovableRects(rects)
-    }
-
     // MARK: - Private Flows
 
     private func registerGlobalHotkeys() {

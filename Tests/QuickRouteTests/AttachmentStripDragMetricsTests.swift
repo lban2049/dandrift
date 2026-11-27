@@ -145,20 +145,64 @@ struct AttachmentStripDragMetricsTests {
         ) == 0)
     }
 
-    @Test("TC-UI-09: Protected non-movable regions isolate thumbnail strip from window background drag")
-    func protectedRegionHitTesting() {
-        let regions = [
-            AttachmentStripDragMetrics.RegionRect(x: 16, y: 140, width: 440, height: 66),
-            AttachmentStripDragMetrics.RegionRect(x: 466, y: 148, width: 78, height: 42)
-        ]
+    @Test("TC-UI-09: Grab offset clamping and visual offset keep dragged card anchored under pointer across slot swaps")
+    func grabAndVisualOffsetContinuity() {
+        // Card 0 origin is 1, width 72.
+        #expect(AttachmentStripDragMetrics.grabOffsetInCard(
+            startLocationX: 25,
+            slotOriginX: 1,
+            cardWidth: cardWidth
+        ) == 24)
+        #expect(AttachmentStripDragMetrics.grabOffsetInCard(
+            startLocationX: -10,
+            slotOriginX: 1,
+            cardWidth: cardWidth
+        ) == 0)
+        #expect(AttachmentStripDragMetrics.grabOffsetInCard(
+            startLocationX: 120,
+            slotOriginX: 1,
+            cardWidth: cardWidth
+        ) == 72)
 
-        // Inside thumbnail strip -> protected (must NOT move window)
-        #expect(AttachmentStripDragMetrics.isPointInProtectedRegions(x: 50, y: 170, regions: regions) == true)
-        #expect(AttachmentStripDragMetrics.isPointInProtectedRegions(x: 455, y: 205, regions: regions) == true)
+        // Suppose pointer starts at x = 25 (grabOffset = 24) on card 0 (origin 1).
+        // Dragging right to pointer x = 121 -> desired origin = 97 -> dragged center = 97 + 36 = 133 -> swaps to slot 1 (origin 83).
+        // Visual offset from new slot 1 origin (83) must be 97 - 83 = 14 so card does not jump under cursor.
+        let grabOffset = AttachmentStripDragMetrics.grabOffsetInCard(
+            startLocationX: 25,
+            slotOriginX: AttachmentStripDragMetrics.slotOriginX(
+                at: 0,
+                leadingPadding: leadingPadding,
+                cardWidth: cardWidth,
+                spacing: spacing
+            ),
+            cardWidth: cardWidth
+        )
+        let pointerX = 121.0
+        let desiredOriginBeforeSwap = pointerX - grabOffset
+        let draggedCenter = desiredOriginBeforeSwap + cardWidth / 2.0
+        let newIndex = AttachmentStripDragMetrics.targetIndex(
+            forDraggedCenterX: draggedCenter,
+            currentIndex: 0,
+            itemCount: 3,
+            leadingPadding: leadingPadding,
+            cardWidth: cardWidth,
+            spacing: spacing,
+            hysteresisOffset: hysteresis
+        )
+        #expect(newIndex == 1)
 
-        // Top header bar & empty padding -> NOT protected (window drag allowed)
-        #expect(AttachmentStripDragMetrics.isPointInProtectedRegions(x: 200, y: 24, regions: regions) == false)
-        #expect(AttachmentStripDragMetrics.isPointInProtectedRegions(x: 8, y: 170, regions: regions) == false)
-        #expect(AttachmentStripDragMetrics.isPointInProtectedRegions(x: 461, y: 170, regions: regions) == false)
+        let newSlotOrigin = AttachmentStripDragMetrics.slotOriginX(
+            at: newIndex,
+            leadingPadding: leadingPadding,
+            cardWidth: cardWidth,
+            spacing: spacing
+        )
+        let visualOffset = AttachmentStripDragMetrics.visualOffsetX(
+            currentLocationX: pointerX,
+            grabOffsetInCard: grabOffset,
+            currentSlotOriginX: newSlotOrigin
+        )
+        #expect(visualOffset == 14)
+        #expect(newSlotOrigin + visualOffset == desiredOriginBeforeSwap)
     }
 }

@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 
 /// `P2` 快速捕捉主悬浮窗视图：毛玻璃容器、正文输入区、图片缩略图条、出口芯片栏、内联确认及回执反馈。
 struct CapturePanelView: View {
-    static let rootCoordinateSpaceName = "capturePanelRoot"
     private static let attachmentStripCoordinateSpaceName = "capturePanelAttachmentStrip"
     private static let thumbnailCardWidth: CGFloat = 72
     private static let thumbnailCardHeight: CGFloat = 60
@@ -53,7 +52,6 @@ struct CapturePanelView: View {
         }
         .padding(16)
         .frame(width: CapturePanelWindow.panelWidth)
-        .coordinateSpace(name: Self.rootCoordinateSpaceName)
         .background(
             VisualEffectView(material: .hudWindow, blendingMode: .behindWindow, state: .active)
         )
@@ -65,8 +63,8 @@ struct CapturePanelView: View {
                     lineWidth: isDropTargeted ? 2 : 1
                 )
         )
-        .onPreferenceChange(NonMovablePanelRectsPreferenceKey.self) { rects in
-            controller.updatePanelNonMovableRects(rects)
+        .onDisappear {
+            dragSession = nil
         }
         .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
@@ -126,11 +124,21 @@ struct CapturePanelView: View {
 
     private var headerBar: some View {
         HStack(spacing: 8) {
-            DandriftLogoBadgeView(size: 20)
+            HStack(spacing: 8) {
+                DandriftLogoBadgeView(size: 20)
+                    .allowsHitTesting(false)
 
-            Text("Dandrift")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.primary)
+                Text("Dandrift")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .allowsHitTesting(false)
+            }
+            .background(
+                WindowDragHandle()
+                    .padding(.top, -16)
+                    .padding(.leading, -16)
+                    .padding(.bottom, -6)
+            )
 
             if controller.environment.isDevelopment {
                 DevEnvironmentBadge(compact: true)
@@ -144,14 +152,19 @@ struct CapturePanelView: View {
                     StatusPill(text: "待重试 \(controller.displayPendingRetryCount)", color: .orange)
                 }
                 .buttonStyle(.plain)
-                .capturePanelNonMovable()
                 .help("查看待重试队列与最近回执")
                 .popover(isPresented: $controller.isQueuePopoverPresented, arrowEdge: .bottom) {
                     QueuePopoverView(controller: controller)
                 }
             }
 
-            Spacer()
+            Color.clear
+                .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20)
+                .background(
+                    WindowDragHandle()
+                        .padding(.top, -16)
+                        .padding(.bottom, -6)
+                )
 
             if !controller.permissionManager.hasScreenRecordingAccess {
                 Button {
@@ -162,7 +175,6 @@ struct CapturePanelView: View {
                         .foregroundStyle(.orange)
                 }
                 .buttonStyle(.plain)
-                .capturePanelNonMovable()
                 .help("屏幕录制权限未授权")
             }
 
@@ -175,7 +187,6 @@ struct CapturePanelView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
-                .capturePanelNonMovable()
                 .help("最近回执")
                 .popover(isPresented: $controller.isQueuePopoverPresented, arrowEdge: .bottom) {
                     QueuePopoverView(controller: controller)
@@ -190,7 +201,6 @@ struct CapturePanelView: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
-            .capturePanelNonMovable()
             .help("设置与权限 (⌘,)")
         }
     }
@@ -232,7 +242,6 @@ struct CapturePanelView: View {
         .padding(10)
         .background(Color.orange.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .capturePanelNonMovable()
     }
 
     private func toastBanner(message: String) -> some View {
@@ -272,7 +281,6 @@ struct CapturePanelView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.085), lineWidth: 1)
         )
-        .capturePanelNonMovable()
     }
 
     private var attachmentStripSection: some View {
@@ -291,12 +299,10 @@ struct CapturePanelView: View {
                     .coordinateSpace(name: Self.attachmentStripCoordinateSpaceName)
                 }
                 .frame(height: 66)
-                .capturePanelNonMovable()
             }
 
             VStack(spacing: 4) {
                 screenshotAddButton
-                    .capturePanelNonMovable()
                 if state.images.count > 1 {
                     Text("共 \(state.images.count) 张")
                         .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -421,16 +427,19 @@ struct CapturePanelView: View {
         guard let session = dragSession, session.imageID == imageID else {
             return 0
         }
-        let currentOrigin = CGFloat(
-            AttachmentStripDragMetrics.slotOriginX(
-                at: index,
-                leadingPadding: Double(Self.thumbnailLeadingPadding),
-                cardWidth: Double(Self.thumbnailCardWidth),
-                spacing: Double(Self.thumbnailSpacing)
+        let currentOrigin = AttachmentStripDragMetrics.slotOriginX(
+            at: index,
+            leadingPadding: Double(Self.thumbnailLeadingPadding),
+            cardWidth: Double(Self.thumbnailCardWidth),
+            spacing: Double(Self.thumbnailSpacing)
+        )
+        return CGFloat(
+            AttachmentStripDragMetrics.visualOffsetX(
+                currentLocationX: Double(session.currentLocationX),
+                grabOffsetInCard: Double(session.grabOffsetInCard),
+                currentSlotOriginX: currentOrigin
             )
         )
-        let desiredOrigin = session.currentLocationX - session.grabOffsetInCard
-        return desiredOrigin - currentOrigin
     }
 
     private func thumbnailDragGesture(for image: AttachmentImage) -> some Gesture {
@@ -442,17 +451,18 @@ struct CapturePanelView: View {
                 }
 
                 if dragSession?.imageID != image.id {
-                    let initialOrigin = CGFloat(
-                        AttachmentStripDragMetrics.slotOriginX(
-                            at: currentIndex,
-                            leadingPadding: Double(Self.thumbnailLeadingPadding),
-                            cardWidth: Double(Self.thumbnailCardWidth),
-                            spacing: Double(Self.thumbnailSpacing)
-                        )
+                    let initialOrigin = AttachmentStripDragMetrics.slotOriginX(
+                        at: currentIndex,
+                        leadingPadding: Double(Self.thumbnailLeadingPadding),
+                        cardWidth: Double(Self.thumbnailCardWidth),
+                        spacing: Double(Self.thumbnailSpacing)
                     )
-                    let grabOffset = min(
-                        max(0, value.startLocation.x - initialOrigin),
-                        Self.thumbnailCardWidth
+                    let grabOffset = CGFloat(
+                        AttachmentStripDragMetrics.grabOffsetInCard(
+                            startLocationX: Double(value.startLocation.x),
+                            slotOriginX: initialOrigin,
+                            cardWidth: Double(Self.thumbnailCardWidth)
+                        )
                     )
                     dragSession = ThumbnailDragSession(
                         imageID: image.id,
@@ -503,7 +513,6 @@ struct CapturePanelView: View {
                         destinationChip(destination, shortcutIndex: index + 1)
                     }
                 }
-                .capturePanelNonMovable()
             }
 
             if state.isXSelected || !state.imageDegradedDestinationNames.isEmpty || isJikeSelected {
@@ -559,7 +568,6 @@ struct CapturePanelView: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .fixedSize()
-            .capturePanelNonMovable()
         }
     }
 
@@ -705,7 +713,6 @@ struct CapturePanelView: View {
         .padding(10)
         .background(Color.orange.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .capturePanelNonMovable()
     }
 
     private var footerActionBar: some View {
@@ -716,8 +723,21 @@ struct CapturePanelView: View {
                 shortcutHint(key: "⌘⇧C", label: "备份")
                 shortcutHint(key: "⌘⌫", label: "删图")
             }
+            .allowsHitTesting(false)
+            .background(
+                WindowDragHandle()
+                    .padding(.leading, -16)
+                    .padding(.top, -6)
+                    .padding(.bottom, -16)
+            )
 
-            Spacer(minLength: 8)
+            Color.clear
+                .frame(maxWidth: .infinity, minHeight: 22, maxHeight: 22)
+                .background(
+                    WindowDragHandle()
+                        .padding(.top, -6)
+                        .padding(.bottom, -16)
+                )
 
             if case .partialFailure = state.phase {
                 Button("暂存队列并关闭") {
@@ -725,7 +745,6 @@ struct CapturePanelView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
-                .capturePanelNonMovable()
             }
 
             Button {
@@ -743,7 +762,6 @@ struct CapturePanelView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(!state.isSubmittable)
-            .capturePanelNonMovable()
         }
     }
 
@@ -891,23 +909,23 @@ private struct ThumbnailDragSession: Equatable {
     var currentLocationX: CGFloat
 }
 
-private struct NonMovablePanelRectsPreferenceKey: PreferenceKey {
-    static let defaultValue: [CGRect] = []
-
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
-        value.append(contentsOf: nextValue())
+/// 仅用于显式拖窗的非按钮区域原生手柄：禁止 AppKit 背景自动拖窗，改为在 `mouseDown` 主动触发 `performDrag(with:)`。
+private struct WindowDragHandle: NSViewRepresentable {
+    func makeNSView(context: Context) -> WindowDragHandleNSView {
+        WindowDragHandleNSView()
     }
+
+    func updateNSView(_ nsView: WindowDragHandleNSView, context: Context) {}
 }
 
-private extension View {
-    func capturePanelNonMovable() -> some View {
-        background(
-            GeometryReader { proxy in
-                Color.clear.preference(
-                    key: NonMovablePanelRectsPreferenceKey.self,
-                    value: [proxy.frame(in: .named(CapturePanelView.rootCoordinateSpaceName))]
-                )
-            }
-        )
+private final class WindowDragHandleNSView: NSView {
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
     }
 }

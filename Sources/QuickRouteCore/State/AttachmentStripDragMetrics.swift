@@ -1,32 +1,7 @@
 import Foundation
 
-/// 浮窗图片缩略图条拖拽排序与防误移窗口区域的纯 Swift 几何计算工具（严禁依赖 AppKit / SwiftUI）。
+/// 浮窗图片缩略图条拖拽排序的纯 Swift 几何计算工具（严禁依赖 AppKit / SwiftUI）。
 public enum AttachmentStripDragMetrics {
-    /// 用于描述浮窗内禁止触发背景拖窗的矩形区域（顶部原点坐标系）。
-    public struct RegionRect: Equatable, Sendable {
-        public var x: Double
-        public var y: Double
-        public var width: Double
-        public var height: Double
-
-        public init(x: Double, y: Double, width: Double, height: Double) {
-            self.x = x
-            self.y = y
-            self.width = width
-            self.height = height
-        }
-
-        public func contains(x pointX: Double, y pointY: Double) -> Bool {
-            guard width > 0, height > 0 else {
-                return false
-            }
-            return pointX >= x
-                && pointX <= x + width
-                && pointY >= y
-                && pointY <= y + height
-        }
-    }
-
     /// 计算指定下标缩略图在横向内容条中的起始 X 坐标。
     public static func slotOriginX(
         at index: Int,
@@ -53,6 +28,25 @@ public enum AttachmentStripDragMetrics {
             cardWidth: cardWidth,
             spacing: spacing
         ) + cardWidth / 2.0
+    }
+
+    /// 计算拖拽起始点相对当前缩略图左边缘的抓取偏移，并夹紧在卡片宽度范围内。
+    public static func grabOffsetInCard(
+        startLocationX: Double,
+        slotOriginX: Double,
+        cardWidth: Double
+    ) -> Double {
+        let clampedWidth = max(0, cardWidth)
+        return min(max(0, startLocationX - slotOriginX), clampedWidth)
+    }
+
+    /// 根据当前指针位置、抓取偏移与缩略图实时所在槽位起点，计算消除跳变的视觉水平偏移量。
+    public static func visualOffsetX(
+        currentLocationX: Double,
+        grabOffsetInCard: Double,
+        currentSlotOriginX: Double
+    ) -> Double {
+        (currentLocationX - grabOffsetInCard) - currentSlotOriginX
     }
 
     /// 根据当前被拖拽缩略图的视觉中心 X 坐标与迟滞阈值，计算应切换到的目标下标。
@@ -103,14 +97,5 @@ public enum AttachmentStripDragMetrics {
         }
 
         return currentIndex
-    }
-
-    /// 判断给定坐标点是否落入任一受保护的非窗口拖拽区域。
-    public static func isPointInProtectedRegions(
-        x: Double,
-        y: Double,
-        regions: [RegionRect]
-    ) -> Bool {
-        regions.contains { $0.contains(x: x, y: y) }
     }
 }
