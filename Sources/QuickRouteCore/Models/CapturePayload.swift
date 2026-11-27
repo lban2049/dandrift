@@ -165,7 +165,7 @@ public enum XTextCounter: Sendable {
         return XTextCountResult(weightedLength: totalWeight, limit: limit)
     }
 
-    private static func detectURLRanges(in text: String) -> [Range<String.Index>] {
+    static func detectURLRanges(in text: String) -> [Range<String.Index>] {
         let pattern = #"https?://[^\s<>()\[\]{}"']+"#
         guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
             return []
@@ -199,7 +199,7 @@ public enum XTextCounter: Sendable {
         return total
     }
 
-    private static func characterWeight(_ character: Character) -> Int {
+    static func characterWeight(_ character: Character) -> Int {
         let scalars = character.unicodeScalars
         let hasEmoji = scalars.contains { scalar in
             if scalar.properties.isEmojiPresentation {

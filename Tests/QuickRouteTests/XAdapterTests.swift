@@ -1693,6 +1693,190 @@ struct XAdapterTests {
             #expect(message.contains("[REDACTED]"))
         }
     }
+
+    // MARK: - TC-X-17: Buffer 超长自动拆分 Thread（含带图与降级）
+
+    @Test("TC-X-17: Buffer auto-splits over-280 text into metadata.twitter.thread, attaches assets to root item, and handles degradation")
+    func bufferAutoSplitsOverLimitIntoThread() async throws {
+        let fixedNow = Date(timeIntervalSince1970: 1_732_550_000)
+        let longArticle = """
+        《中国新闻周刊》11月9号发表了一篇和AI就业相关的报道。里面提到有一位做了十几年的影视老板，他转去做了AI短剧。一段时间之后，他的感受是没有哪次困难能比得上这一次，他在里面算了一笔账，以前50万成本的短剧编剧能拿到5万，但是现在5万块钱的AI漫剧编剧只能分到5000块。效率虽然提升了，但是编剧拿到的钱却少了很多。就是AI对就业的影响，现阶段不是说哪些工作会直接消失，而是这个工作的收益会变得越来越小。今年上半年，AI短剧上线了22万部，破亿播放的只有0.47%，大部分中小团队其实根本赚不到钱。
+        """
+        let expectedSegments = XThreadSplitter.split(longArticle)
+        #expect(expectedSegments.count >= 2)
+        #expect(expectedSegments.allSatisfy { XTextCounter.count($0).weightedLength <= 280 })
+
+        // 1. Text-only over-280 -> metadata.twitter.thread
+        let textEnv = try makeAdapter(
+            mode: .bufferAPI,
+            bufferPublishMode: .shareNow,
+            dateProvider: FixedDateProvider(now: fixedNow)
+        )
+        textEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-thread-1","status":"sent"}}}}"#
+        )
+
+        let receipt = try await textEnv.adapter.send(payload: CapturePayload(text: longArticle))
+        #expect(receipt.status == .published(remoteURL: nil))
+        #expect(receipt.detail == "已自动拆分为 \(expectedSegments.count) 条 Thread 发布")
+
+        let req = try #require(textEnv.transport.recordedRequests.first)
+        let bodyJSON = try decodeJSONObject(from: req)
+        let variables = try #require(bodyJSON["variables"] as? [String: Any])
+        let input = try #require(variables["input"] as? [String: Any])
+        #expect(input["channelId"] as? String == Self.sampleBufferChannelID)
+        #expect(input["mode"] as? String == "shareNow")
+        #expect(input["text"] as? String == expectedSegments[0])
+        #expect(input["assets"] == nil)
+
+        let metadata = try #require(input["metadata"] as? [String: Any])
+        let twitter = try #require(metadata["twitter"] as? [String: Any])
+        let thread = try #require(twitter["thread"] as? [[String: Any]])
+        #expect(thread.count == expectedSegments.count)
+        for (idx, item) in thread.enumerated() {
+            #expect(item["text"] as? String == expectedSegments[idx])
+        }
+
+        // 2. Over-280 with images and MediaHosting configured -> assets on thread[0]
+        let tempDir = try TestTempDirectory(prefix: "buffer-thread-media")
+        defer { tempDir.cleanup() }
+        let img1 = try createTempImage(in: tempDir, name: "t1.png", bytes: [0x01, 0x02])
+        let img2 = try createTempImage(in: tempDir, name: "t2.png", bytes: [0x03, 0x04])
+
+        let mediaHost = MockMediaHost(isConfigured: true)
+        mediaHost.enqueue(url: URL(string: "https://cdn.example.com/thread-1.png")!)
+        mediaHost.enqueue(url: URL(string: "https://cdn.example.com/thread-2.png")!)
+        let mediaEnv = try makeAdapter(mode: .bufferAPI, mediaHost: mediaHost)
+        mediaEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-thread-img"}}}}"#
+        )
+
+        let mediaReceipt = try await mediaEnv.adapter.send(
+            payload: CapturePayload(text: longArticle, images: [img1, img2])
+        )
+        #expect(mediaReceipt.status == .published(remoteURL: nil))
+        #expect(mediaReceipt.detail == "已自动拆分为 \(expectedSegments.count) 条 Thread 发布")
+
+        let mediaBody = try decodeJSONObject(from: try #require(mediaEnv.transport.recordedRequests.first))
+        let mediaVars = try #require(mediaBody["variables"] as? [String: Any])
+        let mediaInput = try #require(mediaVars["input"] as? [String: Any])
+        #expect(mediaInput["assets"] == nil)
+        let mediaTwitter = try #require((mediaInput["metadata"] as? [String: Any])?["twitter"] as? [String: Any])
+        let mediaThread = try #require(mediaTwitter["thread"] as? [[String: Any]])
+        let rootAssets = try #require(mediaThread[0]["assets"] as? [[String: Any]])
+        #expect(rootAssets.count == 2)
+        #expect((rootAssets[0]["image"] as? [String: Any])?["url"] as? String == "https://cdn.example.com/thread-1.png")
+        #expect((rootAssets[1]["image"] as? [String: Any])?["url"] as? String == "https://cdn.example.com/thread-2.png")
+        if mediaThread.count > 1 {
+            #expect(mediaThread[1]["assets"] == nil)
+        }
+
+        // 3. Over-280 with images & NO MediaHosting -> degrades text-only thread and returns .warning
+        let warnEnv = try makeAdapter(mode: .bufferAPI, mediaHost: MockMediaHost(isConfigured: false))
+        warnEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-thread-warn"}}}}"#
+        )
+        let warnReceipt = try await warnEnv.adapter.send(payload: CapturePayload(text: longArticle, images: [img1]))
+        guard case let .warning(warningMessage) = warnReceipt.status else {
+            Issue.record("Expected .warning receipt for unconfigured MediaHosting")
+            return
+        }
+        #expect(!warningMessage.isEmpty)
+        #expect(warnReceipt.detail == "已自动拆分为 \(expectedSegments.count) 条 Thread 发布")
+    }
+
+    // MARK: - TC-X-18: Typefully v2 与 OAuth 2.0 PKCE 超长自动拆分 Thread
+
+    @Test("TC-X-18: Typefully v2 and BYOK OAuth 2.0 auto-split over-280 text into threads")
+    func typefullyAndByokAutoSplitThreads() async throws {
+        let longText = Array(1...8).map { idx in
+            "第\(idx)段：在设计原生桌面应用时，清晰的边界与可测试状态机能让后续迭代非常稳健。"
+        }.joined(separator: "\n\n")
+        let expectedSegments = XThreadSplitter.split(longText)
+        #expect(expectedSegments.count >= 2)
+        #expect(expectedSegments.allSatisfy { XTextCounter.count($0).weightedLength <= 280 })
+
+        let tempDir = try TestTempDirectory(prefix: "x-thread-other")
+        defer { tempDir.cleanup() }
+        let img = try createTempImage(in: tempDir, name: "cover.png", bytes: [0x89, 0x50, 0x4E, 0x47])
+
+        // 1. Typefully v2: sends multi-post thread in platforms.x.posts with media_ids on posts[0]
+        let typEnv = try makeAdapter(mode: .typefullyAPI, typefullyPublishMode: .now)
+        typEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"media_id":"typ-med-1","upload_url":"https://uploads.example.com/s3/t1"}"#
+        )
+        typEnv.transport.enqueue(statusCode: 200, bodyString: "")
+        typEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"id":"draft-thread-1","x_published_url":"https://x.com/dandrift/status/9001"}"#
+        )
+
+        let typReceipt = try await typEnv.adapter.send(payload: CapturePayload(text: longText, images: [img]))
+        #expect(typReceipt.status == .published(remoteURL: URL(string: "https://x.com/dandrift/status/9001")))
+        #expect(typReceipt.detail == "已自动拆分为 \(expectedSegments.count) 条 Thread 发布")
+
+        let typDraftReq = try #require(typEnv.transport.recordedRequests.last)
+        let typJSON = try decodeJSONObject(from: typDraftReq)
+        let typX = try #require((typJSON["platforms"] as? [String: Any])?["x"] as? [String: Any])
+        let typPosts = try #require(typX["posts"] as? [[String: Any]])
+        #expect(typPosts.count == expectedSegments.count)
+        #expect(typPosts[0]["media_ids"] as? [String] == ["typ-med-1"])
+        for (idx, post) in typPosts.enumerated() {
+            #expect(post["text"] as? String == expectedSegments[idx])
+            if idx > 0 {
+                #expect(post["media_ids"] == nil)
+            }
+        }
+
+        // 2. BYOK OAuth 2.0: chains tweets via reply.in_reply_to_tweet_id
+        let byokEnv = try makeAdapter(mode: .oauth2PKCE)
+        byokEnv.transport.enqueue(statusCode: 200, bodyString: #"{"data":{"id":"byok-med-1"}}"#)
+        for idx in 0..<expectedSegments.count {
+            byokEnv.transport.enqueue(statusCode: 201, bodyString: #"{"data":{"id":"tweet-\#(idx + 1)"}}"#)
+        }
+
+        let byokReceipt = try await byokEnv.adapter.send(payload: CapturePayload(text: longText, images: [img]))
+        #expect(byokReceipt.status == .published(remoteURL: URL(string: "https://x.com/i/web/status/tweet-1")))
+        #expect(byokReceipt.detail == "已自动拆分为 \(expectedSegments.count) 条 Thread 发布")
+
+        let tweetRequests = Array(byokEnv.transport.recordedRequests.dropFirst())
+        #expect(tweetRequests.count == expectedSegments.count)
+        for (idx, req) in tweetRequests.enumerated() {
+            let json = try decodeJSONObject(from: req)
+            #expect(json["text"] as? String == expectedSegments[idx])
+            if idx == 0 {
+                #expect((json["media"] as? [String: Any])?["media_ids"] as? [String] == ["byok-med-1"])
+                #expect(json["reply"] == nil)
+            } else {
+                #expect(json["media"] == nil)
+                let reply = try #require(json["reply"] as? [String: Any])
+                #expect(reply["in_reply_to_tweet_id"] as? String == "tweet-\(idx)")
+            }
+        }
+
+        // 3. BYOK mid-thread failure includes partial progress & redacts token
+        let failEnv = try makeAdapter(mode: .oauth2PKCE)
+        failEnv.transport.enqueue(statusCode: 201, bodyString: #"{"data":{"id":"tweet-ok-1"}}"#)
+        failEnv.transport.enqueue(
+            statusCode: 500,
+            bodyString: #"{"detail":"Server error Bearer \#(Self.sampleAccessToken)"}"#
+        )
+        do {
+            _ = try await failEnv.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected serverError on mid-thread failure")
+        } catch let error as AdapterError {
+            guard case let .serverError(_, snippet) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(!snippet.contains(Self.sampleAccessToken))
+            #expect(snippet.contains("1"))
+        }
+    }
 }
 
 private final class ConcurrentRefreshProbe: @unchecked Sendable {

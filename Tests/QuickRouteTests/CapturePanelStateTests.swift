@@ -524,4 +524,69 @@ struct CapturePanelStateTests {
         #expect(state.moveImage(id: images[4].id, toIndex: 2) == false)
         #expect(state.images.map(\.id) == expectedOrder)
     }
+
+    // MARK: - TC-UI-14: X over-limit auto-thread counter state
+
+    @Test("TC-UI-14: Exposes autoThread guidance for API X modes and preserves over-limit warning for Web Intent")
+    func xOverLimitAutoThreadCounterStates() async {
+        let xBuffer = DestinationConfig(
+            kind: .x,
+            name: "X (Buffer)",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 0,
+            settings: .x(XDestinationSettings(mode: .bufferAPI, bufferChannelID: "ch_1"))
+        )
+        let xIntent = DestinationConfig(
+            kind: .x,
+            name: "X (Intent)",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 1,
+            settings: .x(XDestinationSettings(mode: .webIntent))
+        )
+
+        let state = CapturePanelState(
+            destinations: [xBuffer, xIntent],
+            settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false)
+        )
+
+        // Within limit -> .withinLimit
+        state.toggleDestination(id: xBuffer.id)
+        state.text = "短推文测试"
+        #expect(state.xThreadCounterState == .withinLimit)
+        #expect(state.xThreadSegmentCount == 1)
+
+        // Over limit (>280) with Buffer only -> .autoThread(segmentCount >= 2)
+        state.text = String(repeating: "今天来聊聊多出口路由与自动分片设计。", count: 16)
+        #expect(state.xTextCount.isOverLimit == true)
+        let expectedCount = state.xThreadSegments.count
+        #expect(expectedCount >= 2)
+        #expect(state.xThreadCounterState == .autoThread(segmentCount: expectedCount))
+
+        // Mixed Buffer + Web Intent -> .mixedOverLimit
+        state.toggleDestination(id: xIntent.id)
+        #expect(state.xThreadCounterState == .mixedOverLimit(segmentCount: expectedCount))
+
+        // Web Intent only -> .unsupportedOverLimit
+        state.toggleDestination(id: xBuffer.id)
+        #expect(state.xThreadCounterState == .unsupportedOverLimit)
+
+        // Receipt detail from thread publish propagates cleanly to summary
+        state.beginSubmitting()
+        await state.applyPublishResults([
+            xIntent.id: .success(
+                PublishReceipt(
+                    destinationID: xIntent.id,
+                    status: .published(remoteURL: nil),
+                    detail: "已自动拆分为 \(expectedCount) 条 Thread 发布"
+                )
+            )
+        ])
+        if case let .allSucceeded(summary) = state.phase {
+            #expect(summary.contains("\(expectedCount) 条 Thread"))
+        } else {
+            Issue.record("Expected .allSucceeded phase")
+        }
+    }
 }

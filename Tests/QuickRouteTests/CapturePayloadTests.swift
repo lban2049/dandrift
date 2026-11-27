@@ -310,11 +310,17 @@ struct CapturePayloadTests {
         let receipt = PublishReceipt(
             destinationID: destinationID,
             status: .published(remoteURL: URL(string: "https://x.com/i/web/status/12345")),
-            finishedAt: now
+            finishedAt: now,
+            detail: "已自动拆分为 3 条 Thread 发布"
         )
         let receiptData = try JSONEncoder().encode(receipt)
         let decodedReceipt = try JSONDecoder().decode(PublishReceipt.self, from: receiptData)
         #expect(decodedReceipt == receipt)
+
+        // Legacy receipt JSON without `detail` decodes cleanly with `detail == nil`
+        let legacyReceiptJSON = #"{"destinationID":"\#(destinationID.uuidString)","status":{"published":{}},"finishedAt":0}"#
+        let decodedLegacy = try JSONDecoder().decode(PublishReceipt.self, from: Data(legacyReceiptJSON.utf8))
+        #expect(decodedLegacy.detail == nil)
     }
 
     @Test("NoopMediaHost and SystemDateProvider defaults behave as expected")

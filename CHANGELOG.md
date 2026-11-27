@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- X 出口超长正文自动智能拆分为 Thread 发布（不再触发 280 字符上限报错）：
+  - `QuickRouteCore` 新增 `XThreadSplitter` 纯 Swift 语义分片器，严格遵循 `XTextCounter` 权重规则（ASCII 1、CJK/Emoji 2、URL 固定 23、上限 280），通过动态规划最小化条数与均衡片段并避免孤儿尾部，按「段落空行 → 单换行 → 句末标点 → 句内停顿 → 空白符 → 安全字符边界」优先级拆分，同时保护 URL、英文单词、小数（如 `0.47%`）、ZWJ Emoji 与右引号/右括号不被拆断，且保留自然正文排版不强插冗余序号；
+  - `XAdapter` 在 **Buffer GraphQL API**（通过 `metadata.twitter.thread` 提交有序 `ThreadedPostInput` 且顶层 `text` 同步首条、图片 `assets` 挂于 `thread[0].assets`）、**Typefully API v2**（多条 `platforms.x.posts`）与 **OAuth 2.0 PKCE**（顺序串联 `reply.in_reply_to_tweet_id`）三种 API 模式下超 280 权重时均自动拆分为 Thread，并在 `PublishReceipt.detail` / `RecentReceiptRecord.detail` 标注拆分条数；
+  - `CapturePanelState` 新增 `XThreadCounterState` 与 `xThreadSegments`，`CapturePanelView` 在勾选支持自动拆分的 X 模式且超 280 权重时以柔和提示显示 `· 将自动拆分为 N 条 Thread`，同时保留网页 Intent 模式的红色超长提示；
+  - 同步更新 `docs/01`–`05`、`README.md` 与全量隔离单元测试（`XThreadSplitterTests`、`TC-CORE-06`、`TC-UI-14`、`TC-X-17`、`TC-X-18`）。
+
 ### Changed
 - 重新设计主悬浮窗（`CapturePanel`）输入框下方的截图与出口控制区布局，保持界面极简紧凑：
   - **无图态一体化紧凑控制栏**：移除原单独占行且右侧大面积留白的 `+ 截图 + 支持 Cmd+V 贴图或拖入图片` 行以及生硬的 `出口:` 文本前缀，将出口胶囊选择器（改用更轻盈柔和的 `Capsule` 无重边框样式 + `FlowLayout` 自动换行）与右侧 `+ 截图` 胶囊按钮通过极细垂直分隔线整合到同一控制栏中，将 `⌘V 贴图 / 拖入图片` 提示收纳至截图按钮 Tooltip 并补充面板级拖放悬停高亮提示，显著减少垂直杂乱感；

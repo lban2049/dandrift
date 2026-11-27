@@ -564,8 +564,17 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
         }
 
+        struct Reply: Encodable, Sendable {
+            let inReplyToTweetID: String
+
+            private enum CodingKeys: String, CodingKey {
+                case inReplyToTweetID = "in_reply_to_tweet_id"
+            }
+        }
+
         let text: String?
         let media: Media?
+        let reply: Reply?
     }
 
     private struct TweetCreateResponse: Decodable, Sendable {
@@ -1037,31 +1046,75 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
         }
 
-        let tweetRequest = try buildTweetCreateRequest(text: payload.text, mediaIDs: mediaIDs)
-        let (response, secrets) = try await performAuthorizedRequest(
-            tweetRequest,
-            initialToken: currentToken,
-            clientID: clientID
-        )
-        try validateAPIResponse(response, secretsToRedact: secrets)
+        let segments = Self.threadSegments(for: payload.text)
+        let tweetTexts = segments.isEmpty ? [payload.text] : segments
 
-        guard let decoded = try? JSONDecoder().decode(TweetCreateResponse.self, from: response.body),
-              let tweetID = decoded.data?.id.trimmingCharacters(in: .whitespacesAndNewlines),
-              !tweetID.isEmpty
-        else {
-            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: secrets)
-            throw AdapterError.serverError(
-                statusCode: response.statusCode,
-                bodySnippet: snippet.isEmpty ? "X 发帖响应缺少 data.id 字段。" : snippet
+        var rootTweetID: String?
+        var previousTweetID: String?
+
+        for (index, segmentText) in tweetTexts.enumerated() {
+            let stepMediaIDs = (index == 0) ? mediaIDs : []
+            let tweetRequest = try buildTweetCreateRequest(
+                text: segmentText,
+                mediaIDs: stepMediaIDs,
+                replyToTweetID: previousTweetID
             )
+
+            let response: HTTPResponseData
+            let secrets: [String]
+            let updatedToken: String
+            do {
+                (response, secrets, updatedToken) = try await performAuthorizedRequestWithToken(
+                    tweetRequest,
+                    initialToken: currentToken,
+                    clientID: clientID
+                )
+                currentToken = updatedToken
+                try validateAPIResponse(response, secretsToRedact: secrets)
+            } catch let adapterError as AdapterError where index > 0 {
+                throw Self.annotateThreadStepFailure(
+                    adapterError,
+                    failedStep: index + 1,
+                    totalSteps: tweetTexts.count,
+                    secretsToRedact: [currentToken]
+                )
+            }
+
+            guard let decoded = try? JSONDecoder().decode(TweetCreateResponse.self, from: response.body),
+                  let tweetID = decoded.data?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !tweetID.isEmpty
+            else {
+                let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: secrets)
+                let baseError = AdapterError.serverError(
+                    statusCode: response.statusCode,
+                    bodySnippet: snippet.isEmpty ? "X 发帖响应缺少 data.id 字段。" : snippet
+                )
+                if index > 0 {
+                    throw Self.annotateThreadStepFailure(
+                        baseError,
+                        failedStep: index + 1,
+                        totalSteps: tweetTexts.count,
+                        secretsToRedact: secrets
+                    )
+                }
+                throw baseError
+            }
+
+            if rootTweetID == nil {
+                rootTweetID = tweetID
+            }
+            previousTweetID = tweetID
         }
 
-        let encodedID = tweetID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? tweetID
+        let resolvedRootID = rootTweetID ?? ""
+        let encodedID = resolvedRootID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? resolvedRootID
         let remoteURL = URL(string: "https://x.com/i/web/status/\(encodedID)")
+        let detail = tweetTexts.count > 1 ? "已自动拆分为 \(tweetTexts.count) 条 Thread 发布" : nil
         return PublishReceipt(
             destinationID: id,
             status: .published(remoteURL: remoteURL),
-            finishedAt: dateProvider.now
+            finishedAt: dateProvider.now,
+            detail: detail
         )
     }
 
@@ -1137,7 +1190,11 @@ public struct XAdapter: DestinationAdapter, Sendable {
         return (mediaID, latestToken)
     }
 
-    private func buildTweetCreateRequest(text: String, mediaIDs: [String]) throws -> URLRequest {
+    private func buildTweetCreateRequest(
+        text: String,
+        mediaIDs: [String],
+        replyToTweetID: String? = nil
+    ) throws -> URLRequest {
         var request = URLRequest(url: Self.tweetsURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1145,7 +1202,8 @@ public struct XAdapter: DestinationAdapter, Sendable {
 
         let textPayload = text.isEmpty && !mediaIDs.isEmpty ? nil : text
         let mediaPayload = mediaIDs.isEmpty ? nil : TweetCreateBody.Media(mediaIDs: mediaIDs)
-        let body = TweetCreateBody(text: textPayload, media: mediaPayload)
+        let replyPayload = replyToTweetID.map { TweetCreateBody.Reply(inReplyToTweetID: $0) }
+        let body = TweetCreateBody(text: textPayload, media: mediaPayload, reply: replyPayload)
 
         do {
             request.httpBody = try JSONEncoder().encode(body)
@@ -1419,16 +1477,20 @@ public struct XAdapter: DestinationAdapter, Sendable {
             nil
         }
 
+        let segments = Self.threadSegments(for: payload.text)
+        let postTexts = segments.isEmpty ? [payload.text] : segments
+        let posts = postTexts.enumerated().map { index, postText in
+            TypefullyDraftCreateRequest.Platforms.XPlatform.Post(
+                text: postText,
+                mediaIDs: (index == 0 && !mediaIDs.isEmpty) ? mediaIDs : nil
+            )
+        }
+
         let body = TypefullyDraftCreateRequest(
             platforms: .init(
                 x: .init(
                     enabled: true,
-                    posts: [
-                        .init(
-                            text: payload.text,
-                            mediaIDs: mediaIDs.isEmpty ? nil : mediaIDs
-                        )
-                    ]
+                    posts: posts
                 )
             ),
             publishAt: publishAtValue
@@ -1464,10 +1526,12 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
             .first
 
+        let detail = postTexts.count > 1 ? "已自动拆分为 \(postTexts.count) 条 Thread 发布" : nil
         return PublishReceipt(
             destinationID: id,
             status: .published(remoteURL: remoteURL),
-            finishedAt: dateProvider.now
+            finishedAt: dateProvider.now,
+            detail: detail
         )
     }
 
@@ -1836,16 +1900,36 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
         """
 
+        let segments = Self.threadSegments(for: payload.text)
+        let isThread = segments.count > 1
+
         var input: [String: Any] = [
             "channelId": channelID,
             "schedulingType": "automatic",
             "mode": publishMode.rawValue
         ]
-        if !(payload.text.isEmpty && !assetInputs.isEmpty) {
-            input["text"] = payload.text
-        }
-        if !assetInputs.isEmpty {
-            input["assets"] = assetInputs
+        if isThread {
+            let threadItems: [[String: Any]] = segments.enumerated().map { index, segmentText in
+                var item: [String: Any] = ["text": segmentText]
+                if index == 0, !assetInputs.isEmpty {
+                    item["assets"] = assetInputs
+                }
+                return item
+            }
+            // Buffer GraphQL API requires top-level `text` to match the first item in `metadata.twitter.thread`.
+            input["text"] = segments[0]
+            input["metadata"] = [
+                "twitter": [
+                    "thread": threadItems
+                ]
+            ]
+        } else {
+            if !(payload.text.isEmpty && !assetInputs.isEmpty) {
+                input["text"] = payload.text
+            }
+            if !assetInputs.isEmpty {
+                input["assets"] = assetInputs
+            }
         }
 
         let response = try await Self.sendBufferGraphQL(
@@ -1894,12 +1978,53 @@ public struct XAdapter: DestinationAdapter, Sendable {
             )
         }
 
+        let detail = isThread ? "已自动拆分为 \(segments.count) 条 Thread 发布" : nil
         let status: PublishStatus = warningMessage.map { .warning(message: $0) } ?? .published(remoteURL: nil)
         return PublishReceipt(
             destinationID: id,
             status: status,
-            finishedAt: dateProvider.now
+            finishedAt: dateProvider.now,
+            detail: detail
         )
+    }
+
+    private static func threadSegments(for text: String) -> [String] {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+        return XThreadSplitter.split(text)
+    }
+
+    private static func annotateThreadStepFailure(
+        _ error: AdapterError,
+        failedStep: Int,
+        totalSteps: Int,
+        secretsToRedact: [String]
+    ) -> AdapterError {
+        let prefix = "Thread 第 \(failedStep)/\(totalSteps) 条发送失败（前 \(failedStep - 1) 条已发布）："
+        switch error {
+        case let .unauthorized(message):
+            return .unauthorized(message: XHTTPHelpers.sanitize(prefix + message, secretsToRedact: secretsToRedact))
+        case let .rateLimited(retryAfterSeconds, message):
+            return .rateLimited(
+                retryAfterSeconds: retryAfterSeconds,
+                message: XHTTPHelpers.sanitize(prefix + message, secretsToRedact: secretsToRedact)
+            )
+        case let .serverError(statusCode, bodySnippet):
+            let detail = bodySnippet.isEmpty ? "HTTP \(statusCode)" : bodySnippet
+            return .serverError(
+                statusCode: statusCode,
+                bodySnippet: XHTTPHelpers.sanitize(prefix + detail, secretsToRedact: secretsToRedact)
+            )
+        case .networkTimeout:
+            return .serverError(statusCode: -1, bodySnippet: "\(prefix)网络请求超时。")
+        default:
+            let detail = error.errorDescription ?? error.localizedDescription
+            return .serverError(
+                statusCode: -1,
+                bodySnippet: XHTTPHelpers.sanitize(prefix + detail, secretsToRedact: secretsToRedact)
+            )
+        }
     }
 
     private static func sendBufferGraphQL(

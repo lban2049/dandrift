@@ -263,7 +263,7 @@ struct QueuePopoverView: View {
                         .foregroundStyle(.primary)
 
                     StatusPill(
-                        text: statusText(for: record.status),
+                        text: statusText(for: record),
                         color: statusColor(for: record.status)
                     )
                 }
@@ -299,9 +299,12 @@ struct QueuePopoverView: View {
 
     // MARK: - Helpers
 
-    private func statusText(for status: PublishStatus) -> String {
-        switch status {
+    private func statusText(for record: RecentReceiptRecord) -> String {
+        switch record.status {
         case let .published(remoteURL):
+            if let detail = record.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                return detail
+            }
             if let remoteURL, remoteURL.isFileURL {
                 return "已写入"
             }

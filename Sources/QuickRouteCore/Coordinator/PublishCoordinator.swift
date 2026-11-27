@@ -286,7 +286,8 @@ public actor PublishCoordinator {
                         destinationID: destinationID,
                         destinationName: outcome.destinationName,
                         status: receipt.status,
-                        finishedAt: receipt.finishedAt
+                        finishedAt: receipt.finishedAt,
+                        detail: receipt.detail
                     )
                 )
             case let .failure(error):

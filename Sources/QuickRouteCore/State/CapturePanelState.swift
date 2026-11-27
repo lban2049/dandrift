@@ -11,6 +11,18 @@ import Observation
 @MainActor
 @Observable
 public final class CapturePanelState {
+    /// 浮窗 X 出口在超出 280 权重字符时的自动拆分提示状态。
+    public enum XThreadCounterState: Equatable, Sendable {
+        /// 未超出单条 280 权重上限。
+        case withinLimit
+        /// 超限且当前所选 X 出口均支持自动拆分为 Thread。
+        case autoThread(segmentCount: Int)
+        /// 超限且当前所选 X 出口均不支持自动拆分（如网页 Intent）。
+        case unsupportedOverLimit
+        /// 超限且同时选中了支持与不支持自动拆分的 X 出口。
+        case mixedOverLimit(segmentCount: Int)
+    }
+
     /// 浮窗当前所处的交互阶段。
     public enum Phase: Equatable, Sendable {
         /// 常规输入与编辑态。
@@ -101,10 +113,62 @@ public final class CapturePanelState {
         XTextCounter.count(text)
     }
 
+    /// 按 X 智能分片器计算出的有序 Thread 片段列表。
+    public var xThreadSegments: [String] {
+        XThreadSplitter.split(text)
+    }
+
+    /// 按 X 智能分片器计算出的预计发布条数。
+    public var xThreadSegmentCount: Int {
+        xThreadSegments.count
+    }
+
     /// 当前是否勾选了任意 X 出口。
     public var isXSelected: Bool {
         enabledDestinations.contains { destination in
             destination.kind == .x && selectedDestinationIDs.contains(destination.id)
+        }
+    }
+
+    /// 当前已勾选的 X 出口在超长时的提示状态（区分支持自动拆分 Thread 的 API 模式与不支持的 Intent 模式）。
+    public var xThreadCounterState: XThreadCounterState {
+        guard xTextCount.isOverLimit else {
+            return .withinLimit
+        }
+        let selectedXSettings = enabledDestinations.compactMap { destination -> XDestinationSettings? in
+            guard destination.kind == .x,
+                  selectedDestinationIDs.contains(destination.id),
+                  case let .x(xSettings) = destination.settings else {
+                return nil
+            }
+            return xSettings
+        }
+        guard !selectedXSettings.isEmpty else {
+            return .withinLimit
+        }
+
+        let hasAutoThread = selectedXSettings.contains { Self.supportsAutoThread($0.mode) }
+        let hasNonAutoThread = selectedXSettings.contains { !Self.supportsAutoThread($0.mode) }
+        let segmentCount = max(2, xThreadSegmentCount)
+
+        switch (hasAutoThread, hasNonAutoThread) {
+        case (true, false):
+            return .autoThread(segmentCount: segmentCount)
+        case (false, true):
+            return .unsupportedOverLimit
+        case (true, true):
+            return .mixedOverLimit(segmentCount: segmentCount)
+        case (false, false):
+            return .withinLimit
+        }
+    }
+
+    private static func supportsAutoThread(_ mode: XDestinationSettings.Mode) -> Bool {
+        switch mode {
+        case .bufferAPI, .typefullyAPI, .oauth2PKCE:
+            return true
+        case .webIntent:
+            return false
         }
     }
 
@@ -463,10 +527,15 @@ public final class CapturePanelState {
                 continue
             }
             switch result {
-            case .success:
+            case let .success(receipt):
                 succeededDestinationIDs.insert(destination.id)
                 failedDestinationErrors.removeValue(forKey: destination.id)
-                successNames.append(destination.name)
+                if let detail = receipt.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !detail.isEmpty {
+                    successNames.append("\(destination.name)（\(detail)）")
+                } else {
+                    successNames.append(destination.name)
+                }
             case let .failure(error):
                 failedDestinationErrors[destination.id] = error.errorDescription ?? String(describing: error)
                 selectedDestinationIDs.insert(destination.id)

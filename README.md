@@ -21,7 +21,7 @@
 | --- | --- | --- | --- |
 | **本地 Markdown** | 原生文件写入（支持 Daily Note 追加与独立文件） | 复制到附件目录并插入 Markdown / Obsidian `![[]]` 链接 | 完全本地可控，可作为默认兜底出口 |
 | **flomo** | 官方 Webhook（`POST JSON`） | 接入全局 R2 图床后自动传图并附加 Markdown 图片链接；未配置图床时带图降级仅发文字并提示 | Webhook URL 存于 macOS Keychain |
-| **X** | BYOK（OAuth 2.0 PKCE + X API v2）/ Typefully API v2 / Buffer GraphQL API | OAuth 与 Typefully 支持多图直传；Buffer 接入 R2 图床后自动通过 `assets` 发图（未配图床降级仅发文字） | 同时提供 `x.com/intent/post` 零 Key 跳转兜底；API Key 均存 macOS Keychain |
+| **X** | BYOK（OAuth 2.0 PKCE + X API v2）/ Typefully API v2 / Buffer GraphQL API | OAuth 与 Typefully 支持多图直传；Buffer 接入 R2 图床后自动通过 `assets` 发图（未配图床降级仅发文字） | 三种 API 模式在正文超 `280` 权重时均自动按语义边界智能拆分为 Thread 发布；同时提供 `x.com/intent/post` 零 Key 跳转兜底；API Key 均存 macOS Keychain |
 | **即刻** | 零风控半自动模式 | 复制文案并协助带图，自动打开 `web.okjike.com` | 明确标示为“已交由网页确认发送”，规避逆向/RPA 封号风险 |
 | **自定义 HTTP 接口** | 通用模板请求器（支持多实例与可选两步媒体上传） | 支持独立两步传图，或自动复用全局 Cloudflare R2 图床填充图片 URL 变量 | 可直接对接个人博客 API、Memos、Blinko、Discord 等 |
 

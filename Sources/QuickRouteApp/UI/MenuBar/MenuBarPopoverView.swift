@@ -302,7 +302,7 @@ struct MenuBarPopoverView: View {
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
 
-                            Text(receiptSummary(for: record.status))
+                            Text(receiptSummary(for: record))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -422,9 +422,12 @@ struct MenuBarPopoverView: View {
         }
     }
 
-    private func receiptSummary(for status: PublishStatus) -> String {
-        switch status {
+    private func receiptSummary(for record: RecentReceiptRecord) -> String {
+        switch record.status {
         case let .published(remoteURL):
+            if let detail = record.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
+                return detail
+            }
             if let remoteURL, remoteURL.isFileURL {
                 return "已写入"
             }

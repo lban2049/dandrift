@@ -21,11 +21,20 @@ public struct PublishReceipt: Codable, Equatable, Sendable {
     /// 完成时间戳。
     public let finishedAt: Date
 
+    /// 可选附加摘要（如超长正文自动拆分为 N 条 Thread 发布的说明）。
+    public let detail: String?
+
     /// 创建一条发送回执。
-    public init(destinationID: UUID, status: PublishStatus, finishedAt: Date = Date()) {
+    public init(
+        destinationID: UUID,
+        status: PublishStatus,
+        finishedAt: Date = Date(),
+        detail: String? = nil
+    ) {
         self.destinationID = destinationID
         self.status = status
         self.finishedAt = finishedAt
+        self.detail = detail
     }
 }
 
@@ -46,18 +55,23 @@ public struct RecentReceiptRecord: Identifiable, Equatable, Sendable {
     /// 完成时间戳。
     public let finishedAt: Date
 
+    /// 可选附加摘要（如自动拆分为 N 条 Thread 发布的说明）。
+    public let detail: String?
+
     /// 创建一条内存态最近回执记录。
     public init(
         id: UUID = UUID(),
         destinationID: UUID,
         destinationName: String,
         status: PublishStatus,
-        finishedAt: Date = Date()
+        finishedAt: Date = Date(),
+        detail: String? = nil
     ) {
         self.id = id
         self.destinationID = destinationID
         self.destinationName = destinationName
         self.status = status
         self.finishedAt = finishedAt
+        self.detail = detail
     }
 }

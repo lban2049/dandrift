@@ -620,15 +620,7 @@ struct CapturePanelView: View {
             if state.isXSelected || !state.imageDegradedDestinationNames.isEmpty || isJikeSelected {
                 VStack(alignment: .leading, spacing: 5) {
                     if state.isXSelected {
-                        let count = state.xTextCount
-                        HStack(spacing: 4) {
-                            Text("X 字符权重:")
-                                .foregroundStyle(.secondary)
-                            Text("\(count.weightedLength)/\(count.limit)")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(count.isOverLimit ? Color.red : Color.secondary)
-                        }
-                        .font(.system(size: 12))
+                        xCounterHintRow
                     }
 
                     if !state.imageDegradedDestinationNames.isEmpty {
@@ -648,6 +640,50 @@ struct CapturePanelView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var xCounterHintRow: some View {
+        let count = state.xTextCount
+        let counterState = state.xThreadCounterState
+
+        return HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Text("X 字符权重:")
+                    .foregroundStyle(.secondary)
+                Text("\(count.weightedLength)/\(count.limit)")
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(xCounterValueColor(for: counterState))
+            }
+
+            switch counterState {
+            case .withinLimit:
+                EmptyView()
+            case let .autoThread(segmentCount):
+                Text("· 将自动拆分为 \(segmentCount) 条 Thread")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+            case .unsupportedOverLimit:
+                Text("· 网页 Intent 模式不支持自动拆分 Thread")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.red)
+            case let .mixedOverLimit(segmentCount):
+                Text("· API 模式将拆分为 \(segmentCount) 条 Thread（网页 Intent 仍为单条）")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.orange)
+            }
+        }
+        .font(.system(size: 12))
+    }
+
+    private func xCounterValueColor(for state: CapturePanelState.XThreadCounterState) -> Color {
+        switch state {
+        case .withinLimit, .autoThread:
+            return .secondary
+        case .unsupportedOverLimit:
+            return .red
+        case .mixedOverLimit:
+            return .orange
         }
     }
 
