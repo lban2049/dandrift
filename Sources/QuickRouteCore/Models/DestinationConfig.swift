@@ -31,7 +31,7 @@ public struct DestinationConfig: Identifiable, Codable, Equatable, Sendable {
     /// 是否属于公域社交出口（用于防误发勾选策略）。
     public var isPublicChannel: Bool
 
-    /// 决定浮窗芯片展示与 `Cmd+1..9` 快捷键顺序。
+    /// 决定浮窗芯片展示顺序。
     public var sortOrder: Int
 
     /// 对应出口类型的具体配置参数。
@@ -542,6 +542,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// 是否已完成首次启动引导（默认 `false`）。
     public var hasCompletedOnboarding: Bool
 
+    /// 用户手动拖拽调整的悬浮窗输入框偏好高度（`nil` 表示随文本自动撑开）。
+    public var preferredEditorHeight: Double?
+
     /// 全局外部图床配置（Cloudflare R2）。
     public var mediaHosting: MediaHostingSettings
 
@@ -553,6 +556,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case lastPrivateSelectedIDs
         case lastPublicSelectedIDs
         case hasCompletedOnboarding
+        case preferredEditorHeight
         case mediaHosting
     }
 
@@ -565,6 +569,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastPrivateSelectedIDs: [UUID] = [],
         lastPublicSelectedIDs: [UUID] = [],
         hasCompletedOnboarding: Bool = false,
+        preferredEditorHeight: Double? = nil,
         mediaHosting: MediaHostingSettings = MediaHostingSettings()
     ) {
         self.launchAtLogin = launchAtLogin
@@ -574,6 +579,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastPrivateSelectedIDs = lastPrivateSelectedIDs
         self.lastPublicSelectedIDs = lastPublicSelectedIDs
         self.hasCompletedOnboarding = hasCompletedOnboarding
+        self.preferredEditorHeight = preferredEditorHeight
         self.mediaHosting = mediaHosting
     }
 
@@ -587,6 +593,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastPrivateSelectedIDs = try container.decodeIfPresent([UUID].self, forKey: .lastPrivateSelectedIDs) ?? []
         self.lastPublicSelectedIDs = try container.decodeIfPresent([UUID].self, forKey: .lastPublicSelectedIDs) ?? []
         self.hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
+        self.preferredEditorHeight = try container.decodeIfPresent(Double.self, forKey: .preferredEditorHeight)
         self.mediaHosting = try container.decodeIfPresent(MediaHostingSettings.self, forKey: .mediaHosting)
             ?? MediaHostingSettings()
     }

@@ -1,7 +1,8 @@
 import AppKit
+import QuickRouteCore
 import SwiftUI
 
-/// 支持占位符、自适应高度（最多约 8 行后内部滚动）与中英文 IME 立即输入的原生 `NSTextView` 封装。
+/// 支持占位符、自适应高度（默认约 8 行后内部滚动）与中英文 IME 立即输入的原生 `NSTextView` 封装。
 struct CaptureTextEditor: NSViewRepresentable {
     @Binding var text: String
     @Binding var measuredHeight: CGFloat
@@ -12,15 +13,15 @@ struct CaptureTextEditor: NSViewRepresentable {
     var onEscape: () -> Void
     var onSubmit: () -> Void
 
-    static let minHeight: CGFloat = 68
-    static let maxHeight: CGFloat = 184
+    static let minHeight: CGFloat = CGFloat(CaptureEditorResizeMetrics.defaultMinHeight)
+    static let maxHeight: CGFloat = CGFloat(CaptureEditorResizeMetrics.defaultAutoMaxHeight)
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = QuickRouteEditorScrollView()
         scrollView.borderType = .noBorder
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
@@ -135,7 +136,9 @@ struct CaptureTextEditor: NSViewRepresentable {
             let usedRect = layoutManager.usedRect(for: textContainer)
             let verticalInset = textView.textContainerInset.height * 2
             let rawHeight = ceil(usedRect.height + verticalInset + 4)
-            let clamped = min(max(rawHeight, CaptureTextEditor.minHeight), CaptureTextEditor.maxHeight)
+            let clamped = CGFloat(
+                CaptureEditorResizeMetrics.clampAutoHeight(Double(rawHeight))
+            )
 
             if abs(parent.measuredHeight - clamped) > 0.5 {
                 DispatchQueue.main.async { [weak self] in
@@ -265,5 +268,22 @@ final class QuickRouteTextView: NSTextView {
         }
 
         return super.performKeyEquivalent(with: event)
+    }
+}
+
+/// 保证用户手动拉高输入框时，`NSTextView` 的最小高度始终铺满可见容器区域，点击空白区域也可直接聚焦输入。
+private final class QuickRouteEditorScrollView: NSScrollView {
+    override func layout() {
+        super.layout()
+        guard let textView = documentView as? NSTextView else {
+            return
+        }
+        let targetMinHeight = max(CaptureTextEditor.minHeight, contentSize.height)
+        if abs(textView.minSize.height - targetMinHeight) > 0.5 {
+            textView.minSize = NSSize(width: 0, height: targetMinHeight)
+            if textView.frame.height < targetMinHeight {
+                textView.setFrameSize(NSSize(width: textView.frame.width, height: targetMinHeight))
+            }
+        }
     }
 }

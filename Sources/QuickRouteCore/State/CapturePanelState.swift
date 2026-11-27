@@ -69,7 +69,7 @@ public final class CapturePanelState {
     /// 累计发出的关闭面板请求次数（便于无头单测验证关闭事件触发）。
     public private(set) var closeRequestCount: Int
 
-    /// 当前按 `sortOrder` 排序的已启用出口列表（决定芯片展示与 `Cmd+1..9` 索引）。
+    /// 当前按 `sortOrder` 排序的已启用出口列表（决定浮窗芯片展示顺序）。
     public var enabledDestinations: [DestinationConfig] {
         destinations
             .filter(\.isEnabled)
@@ -279,21 +279,50 @@ public final class CapturePanelState {
         syncSelectionMemory()
     }
 
-    /// 按 `enabledDestinations` 的 0 基索引切换出口勾选状态（供 `Cmd+1..9` 快捷键映射调用）。
+    /// 用户手动拖拽设定的输入框高度（`nil` 表示随文本自动撑开）。
+    public var manualEditorHeight: Double? {
+        settings.preferredEditorHeight
+    }
+
+    /// 设置用户手动拖拽的输入框高度并按安全边界夹紧；传入 `nil` 时恢复自动撑开模式。
+    public func setManualEditorHeight(
+        _ height: Double?,
+        maxHeight: Double = CaptureEditorResizeMetrics.defaultManualMaxHeight
+    ) {
+        if let height {
+            settings.preferredEditorHeight = CaptureEditorResizeMetrics.clampManualHeight(
+                height,
+                maxHeight: maxHeight
+            )
+        } else {
+            settings.preferredEditorHeight = nil
+        }
+    }
+
+    /// 重置用户手动输入框高度，恢复随内容自动撑开模式。
+    public func resetManualEditorHeight() {
+        settings.preferredEditorHeight = nil
+    }
+
+    /// 结合自动测量的文本高度与当前手动偏好高度，计算应呈现的输入框高度。
+    public func resolvedEditorHeight(
+        measuredTextHeight: Double,
+        maxHeight: Double = CaptureEditorResizeMetrics.defaultManualMaxHeight
+    ) -> Double {
+        CaptureEditorResizeMetrics.resolvedHeight(
+            measuredTextHeight: measuredTextHeight,
+            manualHeight: manualEditorHeight,
+            maxHeight: maxHeight
+        )
+    }
+
+    /// 按 `enabledDestinations` 的 0 基索引切换出口勾选状态。
     public func toggleDestination(atIndex index: Int) {
         let enabled = enabledDestinations
         guard index >= 0, index < enabled.count else {
             return
         }
         toggleDestination(id: enabled[index].id)
-    }
-
-    /// 按 `1..9` 快捷键序号切换对应启用出口的勾选状态。
-    public func toggleDestination(shortcutNumber number: Int) {
-        guard number >= 1 else {
-            return
-        }
-        toggleDestination(atIndex: number - 1)
     }
 
     // MARK: - Attachments
@@ -352,17 +381,6 @@ public final class CapturePanelState {
             return false
         }
         return moveImage(id: draggingID, toIndex: targetIndex)
-    }
-
-    /// 移除最后一张图片附件（对应 `Cmd+Backspace` 快捷键）。
-    @discardableResult
-    public func removeLastImage() -> AttachmentImage? {
-        guard !images.isEmpty else {
-            return nil
-        }
-        let removed = images.removeLast()
-        scheduleDraftPersistence()
-        return removed
     }
 
     /// 按附件 `id` 移除指定图片。

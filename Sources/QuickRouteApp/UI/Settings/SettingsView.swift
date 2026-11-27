@@ -43,7 +43,6 @@ struct SettingsView: View {
 
     private var sidebar: some View {
         let destinations = sortedDestinations
-        let enabledIDs = destinations.filter(\.isEnabled).map(\.id)
         let selectedDestination = selectedDestinationConfig(in: destinations)
         let selectedIndex = selectedDestination.flatMap { sel in
             destinations.firstIndex(where: { $0.id == sel.id })
@@ -74,13 +73,7 @@ struct SettingsView: View {
 
                     sidebarGroup(title: "分发出口") {
                         ForEach(destinations) { destination in
-                            let shortcutIndex = destination.isEnabled
-                                ? enabledIDs.firstIndex(of: destination.id).map { $0 + 1 }
-                                : nil
-                            destinationSidebarRow(
-                                destination: destination,
-                                shortcutIndex: shortcutIndex
-                            )
+                            destinationSidebarRow(destination: destination)
                         }
                     }
                 }
@@ -183,8 +176,7 @@ struct SettingsView: View {
     }
 
     private func destinationSidebarRow(
-        destination: DestinationConfig,
-        shortcutIndex: Int?
+        destination: DestinationConfig
     ) -> some View {
         let item = SettingsSelection.destination(destination.id)
         let isSelected = selection == item
@@ -207,12 +199,6 @@ struct SettingsView: View {
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
-
-                if let shortcutIndex, shortcutIndex <= 9 {
-                    Text("⌘\(shortcutIndex)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
 
                 Circle()
                     .fill(isActive ? Color.green : Color.secondary.opacity(0.35))
@@ -261,7 +247,7 @@ struct SettingsView: View {
             .help("新增自定义 HTTP / Webhook")
 
             HStack(spacing: 6) {
-                Text("顺序 ⌘1~9")
+                Text("出口顺序")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
 
@@ -278,7 +264,7 @@ struct SettingsView: View {
                             .frame(width: 16, height: 14)
                     }
                     .disabled(selectedIndex == nil || selectedIndex == 0)
-                    .help("上移（调整 ⌘1~9 顺序）")
+                    .help("上移（调整出口显示顺序）")
 
                     Button {
                         guard let selectedDestination else { return }
@@ -290,7 +276,7 @@ struct SettingsView: View {
                             .frame(width: 16, height: 14)
                     }
                     .disabled(selectedIndex == nil || selectedIndex == totalCount - 1)
-                    .help("下移（调整 ⌘1~9 顺序）")
+                    .help("下移（调整出口显示顺序）")
 
                     Button {
                         guard let selectedDestination, selectedDestination.kind == .customWebhook else { return }

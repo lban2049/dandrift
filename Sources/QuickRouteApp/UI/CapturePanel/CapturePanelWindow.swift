@@ -14,9 +14,6 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
     struct KeyActions {
         var onEscape: () -> Void
         var onSubmit: () -> Void
-        var onToggleDestination: (Int) -> Void
-        var onRemoveLastImage: () -> Bool
-        var onCopyBackup: () -> Void
         var onOpenSettings: () -> Void
         var onPasteImageIfAvailable: () -> Bool
         var onPastePlainText: () -> Void
@@ -61,6 +58,24 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
 
     func updateActions(_ actions: KeyActions) {
         self.keyActions = actions
+    }
+
+    /// 结合当前屏幕可见高度与非编辑区占用高度，计算输入框安全的最大可拖拽高度。
+    func availableMaxEditorHeight(currentEditorHeight: CGFloat) -> CGFloat {
+        let targetScreen = self.screen ?? Self.screenContainingMouse()
+        let visibleHeight = Double(targetScreen.visibleFrame.height)
+        let nonEditorHeight: Double
+        if isVisible, frame.height > 0 {
+            nonEditorHeight = max(120, Double(frame.height - currentEditorHeight))
+        } else {
+            nonEditorHeight = 160
+        }
+        return CGFloat(
+            CaptureEditorResizeMetrics.availableMaxHeight(
+                visibleScreenHeight: visibleHeight,
+                nonEditorContentHeight: nonEditorHeight
+            )
+        )
     }
 
     /// 定位到当前鼠标所在屏幕的横向居中、纵向偏上约 22% 处，并依据 SwiftUI 内容自适应高度。
@@ -152,25 +167,6 @@ final class CapturePanelWindow: NSPanel, NSWindowDelegate {
         // Cmd + Enter：发送 / 重试失败项
         if flags == .command && (event.keyCode == 36 || event.keyCode == 76) {
             keyActions.onSubmit()
-            return true
-        }
-
-        // Cmd + 1..9：按 sortOrder 切换第 1..9 个启用出口
-        if flags == .command, let key, let number = Int(key), (1...9).contains(number) {
-            keyActions.onToggleDestination(number)
-            return true
-        }
-
-        // Cmd + Backspace：移除最后一张预览图
-        if flags == .command && event.keyCode == 51 {
-            if keyActions.onRemoveLastImage() {
-                return true
-            }
-        }
-
-        // Cmd + Shift + C：复制全文 + 首图应急备份
-        if flags == [.command, .shift] && key == "c" {
-            keyActions.onCopyBackup()
             return true
         }
 

@@ -238,10 +238,10 @@ struct CapturePanelStateTests {
         #expect(state.isDestinationLocked(dests.markdown.id) == true)
     }
 
-    // MARK: - TC-UI-06: removeLastImage & debounced draft persistence + cleanup on publish
+    // MARK: - TC-UI-06: removeImage & debounced draft persistence + cleanup on publish
 
-    @Test("TC-UI-06: removeLastImage drops second image; rapid typing debounces draft save and clears on success")
-    func removeLastImageAndDebouncedDraftPersistence() async throws {
+    @Test("TC-UI-06: removeImage drops selected image; rapid typing debounces draft save and clears on success")
+    func removeImageAndDebouncedDraftPersistence() async throws {
         let tempDir = try TestTempDirectory(prefix: "panel-ui-06")
         defer { tempDir.cleanup() }
 
@@ -268,8 +268,7 @@ struct CapturePanelStateTests {
         #expect(state.addImage(img2) == true)
         #expect(state.images.count == 2)
 
-        let removed = state.removeLastImage()
-        #expect(removed == img2)
+        state.removeImage(id: img2.id)
         #expect(state.images == [img1])
 
         // Rapid consecutive text edits should coalesce via debounce to only persist the latest text

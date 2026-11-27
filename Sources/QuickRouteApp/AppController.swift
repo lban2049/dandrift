@@ -679,20 +679,6 @@ final class AppController {
         syncSelectionSettingsFromPanel()
     }
 
-    func toggleDestination(shortcutNumber: Int) {
-        panelState.toggleDestination(shortcutNumber: shortcutNumber)
-        syncSelectionSettingsFromPanel()
-    }
-
-    @discardableResult
-    func removeLastImage() -> Bool {
-        guard let removed = panelState.removeLastImage() else {
-            return false
-        }
-        cleanupUnreferencedTempFileAsync(removed.localURL)
-        return true
-    }
-
     func removeImage(id: UUID) {
         let targetURL = panelState.images.first(where: { $0.id == id })?.localURL
         panelState.removeImage(id: id)
@@ -760,20 +746,6 @@ final class AppController {
             return migrated
         }
         return image.localURL
-    }
-
-    func copyBackupToClipboard() {
-        let firstImageURL = panelState.images.first.map { resolvedDisplayURL(for: $0) }
-        do {
-            try clipboardService.writeTextAndImage(text: panelState.text, imageURL: firstImageURL)
-            if firstImageURL != nil {
-                showToast("已复制正文与首图到剪贴板")
-            } else {
-                showToast("已复制正文到剪贴板")
-            }
-        } catch {
-            showToast("复制失败：\(error.localizedDescription)")
-        }
     }
 
     func copyImageToClipboard(_ image: AttachmentImage) {
@@ -891,6 +863,32 @@ final class AppController {
                 )
             }
         }
+    }
+
+    func availableMaxEditorHeight(currentEditorHeight: CGFloat) -> CGFloat {
+        if let panelWindow {
+            return panelWindow.availableMaxEditorHeight(currentEditorHeight: currentEditorHeight)
+        }
+        return CGFloat(CaptureEditorResizeMetrics.defaultManualMaxHeight)
+    }
+
+    func updateManualEditorHeight(_ height: CGFloat, currentEditorHeight: CGFloat) {
+        let maxHeight = Double(availableMaxEditorHeight(currentEditorHeight: currentEditorHeight))
+        panelState.setManualEditorHeight(Double(height), maxHeight: maxHeight)
+        panelWindow?.updateSizePreservingTopEdge()
+    }
+
+    func commitManualEditorHeight(_ height: CGFloat, currentEditorHeight: CGFloat) {
+        let maxHeight = Double(availableMaxEditorHeight(currentEditorHeight: currentEditorHeight))
+        panelState.setManualEditorHeight(Double(height), maxHeight: maxHeight)
+        syncSelectionSettingsFromPanel()
+        syncPanelSize()
+    }
+
+    func resetManualEditorHeight() {
+        panelState.resetManualEditorHeight()
+        syncSelectionSettingsFromPanel()
+        syncPanelSize()
     }
 
     func focusPanelEditor() {
@@ -1103,15 +1101,6 @@ final class AppController {
             },
             onSubmit: { [weak self] in
                 self?.submitPanel()
-            },
-            onToggleDestination: { [weak self] number in
-                self?.toggleDestination(shortcutNumber: number)
-            },
-            onRemoveLastImage: { [weak self] in
-                self?.removeLastImage() ?? false
-            },
-            onCopyBackup: { [weak self] in
-                self?.copyBackupToClipboard()
             },
             onOpenSettings: { [weak self] in
                 self?.openSettingsWindow()

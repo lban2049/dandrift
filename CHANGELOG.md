@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 精简主悬浮窗（`CapturePanel`）与设置页出口列表交互，保持主界面简洁：
+  - 移除出口选择行胶囊右侧 `⌘1~9` 快捷键角标及设置页侧栏对应顺序角标/提示；
+  - 移除底部操作栏左侧 `⌘1~9 出口`、`⌘⇧C 备份`、`⌘⌫ 删图` 三项快捷提示（保留左侧 `Esc 关闭` 与右侧 `发送 (⌘↩)`），并同步移除 `CapturePanelWindow` / `AppController` / `CapturePanelState` 中对应的快捷键拦截与处理逻辑。
+
+### Added
+- 主悬浮窗文本输入框支持用户拖拽调整尺寸：
+  - `QuickRouteCore` 新增 `CaptureEditorResizeMetrics` 纯 Swift 高度计算与边界夹紧工具（自动高度夹紧、手动拖拽高度计算、屏幕安全最大高度计算、非有限值防御），并在 `AppSettings` 新增向后兼容字段 `preferredEditorHeight`、在 `CapturePanelState` 集成手调高度设置/重置/解析逻辑；
+  - `CapturePanelView` 与 `CaptureTextView` 在输入框底部新增克制的原生胶囊拖拽手柄 `EditorResizeHandle`（支持 `.resizeUpDown` 光标、基于屏幕坐标无抖动上下拖拽、双击恢复随内容自动撑开高度，以及多行高度下全点击区域自动聚焦输入框），拖拽时与 `CapturePanelWindow` 保持顶边锚定同步缩放并在结束/重置时持久化偏好高度；
+  - 同步更新 `docs/01`–`05`、`README.md`，新增 `CaptureEditorResizeMetricsTests` 并更新 `CapturePanelStateTests`（覆盖 `TC-UI-12` 与 `TC-UI-06`）。
+
 ### Fixed
 - 彻底根治浮窗内拖动图片缩略图仍会误拖动整个窗口的问题：
   - **根因**：`CapturePanelWindow` 全局启用 `isMovableByWindowBackground = true` 并仅在 `sendEvent(.leftMouseDown)` 动态切换时，AppKit/WindowServer 的窗口背景拖拽判定与 `NSHostingView`/`ScrollView` 子视图默认 `mouseDownCanMoveWindow == true` 及异步 `PreferenceKey` 布局同步存在抢占与竞态，仍会劫持缩略图拖拽。

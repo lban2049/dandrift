@@ -12,13 +12,32 @@ struct CapturePanelView: View {
     private static let thumbnailLeadingPadding: CGFloat = 1
 
     @Bindable var controller: AppController
-    @State private var editorHeight: CGFloat = CaptureTextEditor.minHeight
+    @State private var measuredTextHeight: CGFloat = CaptureTextEditor.minHeight
     @State private var hoveredImageID: UUID?
     @State private var dragSession: ThumbnailDragSession?
     @State private var isDropTargeted = false
 
     private var state: CapturePanelState {
         controller.panelState
+    }
+
+    private var currentMaxEditorHeight: CGFloat {
+        let baseHeight = CGFloat(
+            CaptureEditorResizeMetrics.resolvedHeight(
+                measuredTextHeight: Double(measuredTextHeight),
+                manualHeight: state.manualEditorHeight
+            )
+        )
+        return controller.availableMaxEditorHeight(currentEditorHeight: baseHeight)
+    }
+
+    private var resolvedEditorHeight: CGFloat {
+        CGFloat(
+            state.resolvedEditorHeight(
+                measuredTextHeight: Double(measuredTextHeight),
+                maxHeight: Double(currentMaxEditorHeight)
+            )
+        )
     }
 
     var body: some View {
@@ -84,7 +103,7 @@ struct CapturePanelView: View {
                 onClose: { controller.lightboxImage = nil }
             )
         }
-        .onChange(of: editorHeight) { _, _ in
+        .onChange(of: resolvedEditorHeight) { _, _ in
             controller.syncPanelSize()
         }
         .onChange(of: state.images.count) { _, _ in
@@ -261,18 +280,36 @@ struct CapturePanelView: View {
     }
 
     private var textEditorSection: some View {
-        CaptureTextEditor(
-            text: Bindable(state).text,
-            measuredHeight: $editorHeight,
-            isEditable: state.phase != .submitting,
-            onPasteImageIfAvailable: { controller.pasteImageFromClipboardIfAvailable() },
-            onPastePlainText: { controller.pastePlainTextIntoFocusedEditor() },
-            onEscape: { controller.handleEscapeInPanel() },
-            onSubmit: { controller.submitPanel() }
-        )
-        .frame(height: editorHeight)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        VStack(spacing: 0) {
+            CaptureTextEditor(
+                text: Bindable(state).text,
+                measuredHeight: $measuredTextHeight,
+                isEditable: state.phase != .submitting,
+                onPasteImageIfAvailable: { controller.pasteImageFromClipboardIfAvailable() },
+                onPastePlainText: { controller.pastePlainTextIntoFocusedEditor() },
+                onEscape: { controller.handleEscapeInPanel() },
+                onSubmit: { controller.submitPanel() }
+            )
+            .frame(height: resolvedEditorHeight)
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+
+            EditorResizeHandle(
+                currentHeight: resolvedEditorHeight,
+                maxHeight: currentMaxEditorHeight,
+                isEnabled: state.phase != .submitting,
+                onDragChanged: { newHeight in
+                    controller.updateManualEditorHeight(newHeight, currentEditorHeight: resolvedEditorHeight)
+                },
+                onDragEnded: { finalHeight in
+                    controller.commitManualEditorHeight(finalHeight, currentEditorHeight: resolvedEditorHeight)
+                },
+                onDoubleClickReset: {
+                    controller.resetManualEditorHeight()
+                }
+            )
+        }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.primary.opacity(0.038))
@@ -404,7 +441,7 @@ struct CapturePanelView: View {
                 }
                 .buttonStyle(.plain)
                 .offset(x: 5, y: -5)
-                .help("移除此图片 (⌘⌫ 删除末张)")
+                .help("移除此图片")
             }
         }
         .scaleEffect(isDragging ? 1.04 : 1.0)
@@ -509,8 +546,8 @@ struct CapturePanelView: View {
                     .fixedSize()
 
                 FlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                    ForEach(Array(state.enabledDestinations.enumerated()), id: \.element.id) { index, destination in
-                        destinationChip(destination, shortcutIndex: index + 1)
+                    ForEach(state.enabledDestinations) { destination in
+                        destinationChip(destination)
                     }
                 }
             }
@@ -571,7 +608,7 @@ struct CapturePanelView: View {
         }
     }
 
-    private func destinationChip(_ destination: DestinationConfig, shortcutIndex: Int) -> some View {
+    private func destinationChip(_ destination: DestinationConfig) -> some View {
         let isSelected = state.isDestinationSelected(destination.id)
         let isSucceeded = state.succeededDestinationIDs.contains(destination.id)
         let isFailed = state.failedDestinationErrors[destination.id] != nil
@@ -603,13 +640,6 @@ struct CapturePanelView: View {
                     Image(systemName: "arrow.up.right.square")
                         .font(.system(size: 10, weight: .medium))
                         .opacity(0.85)
-                }
-
-                if shortcutIndex <= 9 {
-                    Text("⌘\(shortcutIndex)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .opacity(0.7)
-                        .fixedSize()
                 }
             }
             .padding(.horizontal, 9)
@@ -719,9 +749,6 @@ struct CapturePanelView: View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 shortcutHint(key: "Esc", label: "关闭")
-                shortcutHint(key: "⌘1~9", label: "出口")
-                shortcutHint(key: "⌘⇧C", label: "备份")
-                shortcutHint(key: "⌘⌫", label: "删图")
             }
             .allowsHitTesting(false)
             .background(
@@ -927,5 +954,175 @@ private final class WindowDragHandleNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.performDrag(with: event)
+    }
+}
+
+/// 输入框底部克制的原生拖拽调高控件：悬停显示上下缩放指针，基于屏幕坐标拖拽避免窗体缩放反馈抖动，双击恢复自动高度。
+private struct EditorResizeHandle: View {
+    let currentHeight: CGFloat
+    let maxHeight: CGFloat
+    let isEnabled: Bool
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: (CGFloat) -> Void
+    let onDoubleClickReset: () -> Void
+
+    @State private var isHovered = false
+    @State private var isDragging = false
+
+    var body: some View {
+        ZStack {
+            Capsule()
+                .fill(Color.primary.opacity(isDragging ? 0.42 : (isHovered ? 0.30 : 0.14)))
+                .frame(width: isDragging ? 36 : 28, height: 3)
+                .animation(.easeOut(duration: 0.14), value: isHovered || isDragging)
+
+            EditorResizeHandleRepresentable(
+                currentHeight: currentHeight,
+                maxHeight: maxHeight,
+                isEnabled: isEnabled,
+                onDraggingChanged: { isDragging = $0 },
+                onDragChanged: onDragChanged,
+                onDragEnded: onDragEnded,
+                onDoubleClickReset: onDoubleClickReset
+            )
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 11)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .help("上下拖拽调整输入框高度 · 双击恢复自动高度")
+    }
+}
+
+private struct EditorResizeHandleRepresentable: NSViewRepresentable {
+    let currentHeight: CGFloat
+    let maxHeight: CGFloat
+    let isEnabled: Bool
+    let onDraggingChanged: (Bool) -> Void
+    let onDragChanged: (CGFloat) -> Void
+    let onDragEnded: (CGFloat) -> Void
+    let onDoubleClickReset: () -> Void
+
+    func makeNSView(context: Context) -> EditorResizeHandleNSView {
+        let view = EditorResizeHandleNSView()
+        sync(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: EditorResizeHandleNSView, context: Context) {
+        sync(nsView)
+        nsView.window?.invalidateCursorRects(for: nsView)
+    }
+
+    private func sync(_ view: EditorResizeHandleNSView) {
+        view.currentHeight = currentHeight
+        view.maxHeight = maxHeight
+        view.isEnabled = isEnabled
+        view.onDraggingChanged = onDraggingChanged
+        view.onDragChanged = onDragChanged
+        view.onDragEnded = onDragEnded
+        view.onDoubleClickReset = onDoubleClickReset
+    }
+}
+
+private final class EditorResizeHandleNSView: NSView {
+    var currentHeight: CGFloat = CaptureTextEditor.minHeight
+    var maxHeight: CGFloat = CGFloat(CaptureEditorResizeMetrics.defaultManualMaxHeight)
+    var isEnabled: Bool = true
+    var onDraggingChanged: ((Bool) -> Void)?
+    var onDragChanged: ((CGFloat) -> Void)?
+    var onDragEnded: ((CGFloat) -> Void)?
+    var onDoubleClickReset: (() -> Void)?
+
+    private var dragStartScreenY: CGFloat?
+    private var dragStartHeight: CGFloat?
+    private var hasPushedResizeCursor = false
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if isEnabled {
+            addCursorRect(bounds, cursor: .resizeUpDown)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            popResizeCursorIfNeeded()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+
+        if event.clickCount >= 2 {
+            resetDragSession()
+            onDoubleClickReset?()
+            return
+        }
+
+        dragStartScreenY = NSEvent.mouseLocation.y
+        dragStartHeight = currentHeight
+        onDraggingChanged?(true)
+        if !hasPushedResizeCursor {
+            NSCursor.resizeUpDown.push()
+            hasPushedResizeCursor = true
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isEnabled,
+              let startScreenY = dragStartScreenY,
+              let startHeight = dragStartHeight else {
+            return
+        }
+        let nextHeight = resolvedDraggedHeight(startHeight: startHeight, startScreenY: startScreenY)
+        onDragChanged?(nextHeight)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let startScreenY = dragStartScreenY,
+              let startHeight = dragStartHeight else {
+            resetDragSession()
+            return
+        }
+        let finalHeight = resolvedDraggedHeight(startHeight: startHeight, startScreenY: startScreenY)
+        resetDragSession()
+        if isEnabled {
+            onDragEnded?(finalHeight)
+        }
+    }
+
+    private func resolvedDraggedHeight(startHeight: CGFloat, startScreenY: CGFloat) -> CGFloat {
+        CGFloat(
+            CaptureEditorResizeMetrics.draggedHeight(
+                startHeight: Double(startHeight),
+                startScreenY: Double(startScreenY),
+                currentScreenY: Double(NSEvent.mouseLocation.y),
+                maxHeight: Double(maxHeight)
+            )
+        )
+    }
+
+    private func resetDragSession() {
+        dragStartScreenY = nil
+        dragStartHeight = nil
+        onDraggingChanged?(false)
+        popResizeCursorIfNeeded()
+    }
+
+    private func popResizeCursorIfNeeded() {
+        if hasPushedResizeCursor {
+            NSCursor.pop()
+            hasPushedResizeCursor = false
+        }
     }
 }
