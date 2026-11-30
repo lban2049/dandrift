@@ -115,4 +115,37 @@ struct RuntimeEnvironmentTests {
         #expect(devRetryMedia.path == "/tmp/quickroute-env-test/ApplicationSupport/QuickRoute-Dev/retry-media")
         #expect(relRetryMedia.path == "/tmp/quickroute-env-test/ApplicationSupport/QuickRoute/retry-media")
     }
+
+    @Test("Packaging scripts keep dev builds out of Spotlight and prevent duplicate release bundles")
+    func packagingScriptsPreventDuplicateAppIcons() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let buildScript = try String(
+            contentsOf: repoRoot.appendingPathComponent("scripts/build-app.sh"),
+            encoding: .utf8
+        )
+        let installScript = try String(
+            contentsOf: repoRoot.appendingPathComponent("scripts/install-app.sh"),
+            encoding: .utf8
+        )
+
+        // Dev builds must live under a .noindex directory with a build/Dandrift-Dev.app symlink
+        // and must not register with LaunchServices by default.
+        #expect(buildScript.contains("build/dev.noindex"))
+        #expect(buildScript.contains("SKIP_LSREGISTER"))
+        #expect(buildScript.contains("\"${APP_ENV}\" == \"release\""))
+
+        // Release installer must stage into a temporary directory with SKIP_LSREGISTER=1,
+        // clean up legacy intermediate bundles under build/, and only lsregister DEST_APP.
+        #expect(installScript.contains("mktemp -d"))
+        #expect(installScript.contains("SKIP_LSREGISTER=1"))
+        #expect(installScript.contains("OUTPUT_DIR=\"${STAGE_DIR}\""))
+        #expect(installScript.contains("Dandrift.app"))
+        #expect(installScript.contains("QuickRoute.app"))
+        #expect(installScript.contains("QuickRoute-Dev.app"))
+        #expect(installScript.contains("\"${LSREGISTER}\" -f \"${DEST_APP}\""))
+    }
 }

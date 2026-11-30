@@ -4,7 +4,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 APP_NAME="Dandrift.app"
-SRC_APP="${ROOT_DIR}/build/${APP_NAME}"
+STAGE_DIR="$(mktemp -d -t dandrift-release.XXXXXX)"
+trap 'rm -rf "${STAGE_DIR}"' EXIT
+SRC_APP="${STAGE_DIR}/${APP_NAME}"
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 LAUNCH_AFTER_INSTALL=false
 SKIP_TESTS=false
@@ -42,8 +45,19 @@ else
   "${SCRIPT_DIR}/run-tests.sh"
 fi
 
-# 2. Build release Dandrift.app into build/Dandrift.app
-APP_ENV=release BUILD_CONFIG=release "${SCRIPT_DIR}/build-app.sh"
+# 2. Build release Dandrift.app into an isolated staging directory (never leave a duplicate in build/)
+APP_ENV=release BUILD_CONFIG=release OUTPUT_DIR="${STAGE_DIR}" SKIP_LSREGISTER=1 "${SCRIPT_DIR}/build-app.sh"
+
+# Clean up any legacy intermediate or pre-rename bundles in build/ to prevent duplicate app icons
+for legacy_bundle in \
+  "${ROOT_DIR}/build/Dandrift.app" \
+  "${ROOT_DIR}/build/QuickRoute.app" \
+  "${ROOT_DIR}/build/QuickRoute-Dev.app"; do
+  if [[ -e "${legacy_bundle}" || -L "${legacy_bundle}" ]]; then
+    "${LSREGISTER}" -u "${legacy_bundle}" 2>/dev/null || true
+    rm -rf "${legacy_bundle}"
+  fi
+done
 
 if [[ ! -d "${SRC_APP}" ]]; then
   echo "Error: Built app bundle not found at ${SRC_APP}" >&2
@@ -85,7 +99,7 @@ codesign --force --deep --sign "${SIGN_IDENTITY}" "${DEST_APP}"
 codesign -v "${DEST_APP}"
 
 # 7. Register with LaunchServices so System Settings & Finder refresh the icon and path
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${DEST_APP}" 2>/dev/null || true
+"${LSREGISTER}" -f "${DEST_APP}" 2>/dev/null || true
 
 echo "[Dandrift] Installed successfully: ${DEST_APP}"
 

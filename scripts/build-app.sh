@@ -3,7 +3,11 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_ENV="${APP_ENV:-dev}"
-OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/build}"
+CALLER_SET_OUTPUT_DIR=false
+if [[ -n "${OUTPUT_DIR:-}" ]]; then
+  CALLER_SET_OUTPUT_DIR=true
+fi
+SKIP_LSREGISTER="${SKIP_LSREGISTER:-0}"
 
 case "${APP_ENV}" in
   dev|development)
@@ -33,6 +37,18 @@ case "${APP_ENV}" in
     exit 1
     ;;
 esac
+
+DEV_SYMLINK=""
+if [[ "${CALLER_SET_OUTPUT_DIR}" == "false" ]]; then
+  if [[ "${APP_ENV}" == "dev" ]]; then
+    # Keep the real dev bundle inside a .noindex directory so macOS Spotlight / Apps launcher
+    # does not index it alongside the installed release app, while keeping build/Dandrift-Dev.app working.
+    OUTPUT_DIR="${ROOT_DIR}/build/dev.noindex"
+    DEV_SYMLINK="${ROOT_DIR}/build/${APP_BUNDLE_BASENAME}.app"
+  else
+    OUTPUT_DIR="${ROOT_DIR}/build"
+  fi
+fi
 
 BUILD_CONFIG="${BUILD_CONFIG:-${DEFAULT_BUILD_CONFIG}}"
 APP_BUNDLE="${OUTPUT_DIR}/${APP_BUNDLE_BASENAME}.app"
@@ -140,7 +156,23 @@ fi
 echo "[Dandrift] Signing ${APP_BUNDLE} with identity '${SIGN_IDENTITY}'..."
 codesign --force --deep --sign "${SIGN_IDENTITY}" "${APP_BUNDLE}"
 codesign -v "${APP_BUNDLE}"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${APP_BUNDLE}" 2>/dev/null || true
 
-echo "[Dandrift] Packaged successfully: ${APP_BUNDLE}"
-echo "  Run live: open \"${APP_BUNDLE}\""
+LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -n "${DEV_SYMLINK}" ]]; then
+  mkdir -p "${ROOT_DIR}/build"
+  if [[ -e "${DEV_SYMLINK}" && ! -L "${DEV_SYMLINK}" ]]; then
+    "${LSREGISTER}" -u "${DEV_SYMLINK}" 2>/dev/null || true
+    rm -rf "${DEV_SYMLINK}"
+  fi
+  ln -sfn "dev.noindex/${APP_BUNDLE_BASENAME}.app" "${DEV_SYMLINK}"
+fi
+
+# Only release bundles should register with LaunchServices when requested;
+# dev builds stay isolated from the system Applications list and URL scheme routing.
+if [[ "${APP_ENV}" == "release" && "${SKIP_LSREGISTER}" != "1" && "${SKIP_LSREGISTER}" != "true" ]]; then
+  "${LSREGISTER}" -f "${APP_BUNDLE}" 2>/dev/null || true
+fi
+
+DISPLAY_APP_PATH="${DEV_SYMLINK:-${APP_BUNDLE}}"
+echo "[Dandrift] Packaged successfully: ${DISPLAY_APP_PATH}"
+echo "  Run live: open \"${DISPLAY_APP_PATH}\""

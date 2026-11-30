@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- 修复 macOS 应用列表出现重复 `Dandrift` 图标与开发版 `Dandrift-Dev` 混入系统应用列表的问题：
+  - **根因**：`scripts/install-app.sh` 此前在 `./build/Dandrift.app` 构建中转 Release 包并触发 `lsregister -f` 后再拷贝到 `/Applications/Dandrift.app`，未清理中转产物导致两份 `Dandrift.app` 同时被 Spotlight 与 LaunchServices 收录；同时默认 `./build/Dandrift-Dev.app` 处于普通目录且注册了 LaunchServices，使其也出现在系统应用列表中。
+  - **修复**：`scripts/build-app.sh` 在默认 `dev` 模式下将真实 `.app` 放入 `./build/dev.noindex/Dandrift-Dev.app` 并保留 `./build/Dandrift-Dev.app` 软链且跳过 `lsregister`；`scripts/install-app.sh` 改用临时目录暂存构建并传入 `SKIP_LSREGISTER=1`、自动清理 `./build/` 下历史重复与旧版 `QuickRoute*.app` 残留，仅在 `/Applications/Dandrift.app`（或 `~/Applications/Dandrift.app`）注册单一正式版；同步更新 `docs/04`、`docs/05` 与 `RuntimeEnvironmentTests`。
+
 ### Added
 - X 出口超长正文自动智能拆分为 Thread 发布（不再触发 280 字符上限报错）：
   - `QuickRouteCore` 新增 `XThreadSplitter` 纯 Swift 语义分片器，严格遵循 `XTextCounter` 权重规则（ASCII 1、CJK/Emoji 2、URL 固定 23、上限 280），通过动态规划最小化条数与均衡片段并避免孤儿尾部，按「段落空行 → 单换行 → 句末标点 → 句内停顿 → 空白符 → 安全字符边界」优先级拆分，同时保护 URL、英文单词、小数（如 `0.47%`）、ZWJ Emoji 与右引号/右括号不被拆断，且保留自然正文排版不强插冗余序号；
