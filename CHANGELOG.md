@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 新增原生开机自启动（Launch at Login）功能与设置页系统状态同步：
+  - `QuickRouteCore` 新增 `LaunchAtLoginManaging` 协议、`LaunchAtLoginStatus` / `LaunchAtLoginError` 模型、`LaunchAtLoginBundleSupport` 环境校验及纯 Swift `@Observable` 状态机 `LaunchAtLoginState`（不依赖 AppKit / SwiftUI / ServiceManagement），完善覆盖正常开关、`requiresApproval` 引导、注册/取消失败状态回滚与非 `.app` Bundle 优雅降级；
+  - `QuickRouteApp` 新增 `SystemLaunchAtLoginManager`（基于苹果原生 `ServiceManagement` `SMAppService.mainApp` 与 `SMAppService.openSystemSettingsLoginItems()`），支持开发版（`com.quickroute.app.dev`）与正式版（`com.quickroute.app`）按各自 Bundle ID 独立注册，并在非 `.app` 环境（如直接 `swift run`）下安全降级不崩溃；
+  - `AppController` 与 `SettingsView`（「通用与快捷键 → 启动与常驻」）集成开机自启动开关、实时状态胶囊、`requiresApproval` 批准引导与「打开系统登录项设置」/「刷新状态」入口，并在启动、应用激活与打开设置页时以系统登录项真实状态为准同步 `AppSettings.launchAtLogin`，杜绝配置漂移；
+  - 同步更新 `docs/01`、`docs/02`、`docs/04`、`docs/05`（新增 `US-11` 与 `TC-LAUNCH-01`..`06`、`TC-E2E-07`）、`README.md` 及基于 `MockLaunchAtLoginManager` 的全量隔离单元测试（`LaunchAtLoginStateTests`）。
+
+### Added
 - X 出口超长正文自动智能拆分为 Thread 发布（不再触发 280 字符上限报错）：
   - `QuickRouteCore` 新增 `XThreadSplitter` 纯 Swift 语义分片器，严格遵循 `XTextCounter` 权重规则（ASCII 1、CJK/Emoji 2、URL 固定 23、上限 280），通过动态规划最小化条数与均衡片段并避免孤儿尾部，按「段落空行 → 单换行 → 句末标点 → 句内停顿 → 空白符 → 安全字符边界」优先级拆分，同时保护 URL、英文单词、小数（如 `0.47%`）、ZWJ Emoji 与右引号/右括号不被拆断，且保留自然正文排版不强插冗余序号；
   - `XAdapter` 在 **Buffer GraphQL API**（通过 `metadata.twitter.thread` 提交有序 `ThreadedPostInput` 且顶层 `text` 同步首条、图片 `assets` 挂于 `thread[0].assets`）、**Typefully API v2**（多条 `platforms.x.posts`）与 **OAuth 2.0 PKCE**（顺序串联 `reply.in_reply_to_tweet_id`）三种 API 模式下超 280 权重时均自动拆分为 Thread，并在 `PublishReceipt.detail` / `RecentReceiptRecord.detail` 标注拆分条数；
