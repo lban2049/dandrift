@@ -626,7 +626,7 @@ struct CapturePanelView: View {
     }
 
     private var jikeTopicSelectorStrip: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .top, spacing: 6) {
             HStack(spacing: 3) {
                 Image(systemName: "number.circle")
                     .font(.system(size: 10.5))
@@ -635,33 +635,32 @@ struct CapturePanelView: View {
             }
             .foregroundStyle(.secondary)
             .fixedSize()
+            .padding(.top, 3)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
+            FlowLayout(spacing: 5, lineSpacing: 5) {
+                JikeTopicChipButton(
+                    title: "不选圈子",
+                    isSelected: state.selectedJikeTopicID == nil,
+                    isDisabled: state.phase == .submitting,
+                    action: { controller.selectJikeTopic(id: nil) }
+                )
+
+                ForEach(state.displayedJikeTopics) { topic in
                     JikeTopicChipButton(
-                        title: "不选圈子",
-                        isSelected: state.selectedJikeTopicID == nil,
+                        title: topic.displayName,
+                        isSelected: state.selectedJikeTopicID == topic.id,
                         isDisabled: state.phase == .submitting,
-                        action: { controller.selectJikeTopic(id: nil) }
+                        action: { controller.selectJikeTopic(id: topic.id) }
                     )
-
-                    ForEach(state.displayedJikeTopics) { topic in
-                        JikeTopicChipButton(
-                            title: topic.displayName,
-                            isSelected: state.selectedJikeTopicID == topic.id,
-                            isDisabled: state.phase == .submitting,
-                            action: { controller.selectJikeTopic(id: topic.id) }
-                        )
-                    }
                 }
-                .padding(.vertical, 1)
-            }
 
-            if state.isLoadingJikeTopics {
-                ProgressView()
-                    .controlSize(.mini)
-                    .fixedSize()
+                if state.isLoadingJikeTopics {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .padding(.leading, 2)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

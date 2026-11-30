@@ -34,6 +34,9 @@ struct JikeWebSessionTokens: Equatable, Sendable {
 @MainActor
 final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigationDelegate {
     private static let loginURL = JikeAdapter.webURL
+    /// 现代 macOS Safari User-Agent，避免即刻网页版因 `WKWebView` 默认 UA 缺少 `Version/x.y Safari/...` 而拦截为旧版浏览器。
+    private static let safariUserAgent =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.4 Safari/605.1.15"
 
     private var loginWindow: NSWindow?
     private var webView: WKWebView?
@@ -49,13 +52,21 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
         refreshTokenKeychainKey: String = JikeDestinationSettings.defaultRefreshTokenKeychainKey,
         presentationWindow: NSWindow? = nil
     ) async throws -> JikeWebSessionTokens {
-        cancel()
+        await cancelAndCleanup()
 
         let dataStore = WKWebsiteDataStore.nonPersistent()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = dataStore
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: Self.tokenCaptureUserScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.customUserAgent = Self.safariUserAgent
         webView.navigationDelegate = self
         webView.translatesAutoresizingMaskIntoConstraints = false
 
@@ -71,7 +82,6 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
         window.contentView = container
         window.delegate = self
         window.isReleasedWhenClosed = false
-        window.level = .floating
 
         if let presentationWindow, presentationWindow.isVisible {
             let parentFrame = presentationWindow.frame
@@ -95,17 +105,17 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
             startTokenPolling()
         }
 
+        await cleanupSessionResources()
+
         do {
             try keychain.set(tokens.accessToken, forKey: accessTokenKeychainKey)
             if let refreshToken = tokens.refreshToken {
                 try keychain.set(refreshToken, forKey: refreshTokenKeychainKey)
             }
         } catch {
-            await cleanupSessionResources()
             throw JikeWebSessionLoginError.failedToSaveCredentials(error.localizedDescription)
         }
 
-        await cleanupSessionResources()
         return tokens
     }
 
@@ -113,9 +123,24 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
     func cancel() {
         let continuation = activeContinuation
         activeContinuation = nil
+        let detachedDataStore = detachSessionResourcesImmediately()
         continuation?.resume(throwing: JikeWebSessionLoginError.userCancelled)
-        Task { @MainActor in
-            await cleanupSessionResources()
+        if let detachedDataStore {
+            Task { @MainActor in
+                let types = WKWebsiteDataStore.allWebsiteDataTypes()
+                await detachedDataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
+            }
+        }
+    }
+
+    private func cancelAndCleanup() async {
+        let continuation = activeContinuation
+        activeContinuation = nil
+        let detachedDataStore = detachSessionResourcesImmediately()
+        continuation?.resume(throwing: JikeWebSessionLoginError.userCancelled)
+        if let detachedDataStore {
+            let types = WKWebsiteDataStore.allWebsiteDataTypes()
+            await detachedDataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
         }
     }
 
@@ -127,9 +152,13 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
         }
         if let continuation = activeContinuation {
             activeContinuation = nil
+            let detachedDataStore = detachSessionResourcesImmediately()
             continuation.resume(throwing: JikeWebSessionLoginError.userCancelled)
-            Task { @MainActor in
-                await cleanupSessionResources()
+            if let detachedDataStore {
+                Task { @MainActor in
+                    let types = WKWebsiteDataStore.allWebsiteDataTypes()
+                    await detachedDataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
+                }
             }
         }
     }
@@ -141,6 +170,18 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
         Task { @MainActor [weak self] in
             await self?.checkForExtractedTokens(allowAccessWithoutRefresh: false)
         }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        guard nsError.code != NSURLErrorCancelled else { return }
+        statusLabel?.stringValue = "页面加载失败：\(error.localizedDescription)"
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let nsError = error as NSError
+        guard nsError.code != NSURLErrorCancelled else { return }
+        statusLabel?.stringValue = "无法连接到即刻网页版：\(error.localizedDescription)"
     }
 
     // MARK: - Private Polling & Extraction
@@ -197,23 +238,12 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
         var accessToken: String?
         var refreshToken: String?
 
-        if let webView {
-            let script = """
-            (() => {
-              try {
-                return {
-                  access: window.localStorage.getItem("x-jike-access-token"),
-                  refresh: window.localStorage.getItem("x-jike-refresh-token")
-                };
-              } catch (e) {
-                return { access: null, refresh: null };
-              }
-            })()
-            """
-            if let dict = try? await webView.evaluateJavaScript(script) as? [String: Any] {
-                accessToken = JikeWebSessionTokenParser.cleanToken(dict["access"] as? String)
-                refreshToken = JikeWebSessionTokenParser.cleanToken(dict["refresh"] as? String)
-            }
+        if let webView,
+           let jsonString = try? await webView.evaluateJavaScript(Self.tokenExtractionScript) as? String,
+           let data = jsonString.data(using: .utf8),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            accessToken = JikeWebSessionTokenParser.cleanToken(dict["access"] as? String)
+            refreshToken = JikeWebSessionTokenParser.cleanToken(dict["refresh"] as? String)
         }
 
         // 兜底检查 WKHTTPCookieStore
@@ -232,7 +262,167 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
         return (accessToken, refreshToken)
     }
 
-    private func cleanupSessionResources() async {
+    /// 页面加载前注入的轻量捕获脚本：监听 `fetch` / `XMLHttpRequest` 请求头与响应头中的即刻会话 Token。
+    private static let tokenCaptureUserScript = #"""
+    (() => {
+      if (window.__dandriftJikeHookInstalled) return;
+      window.__dandriftJikeHookInstalled = true;
+      const store = window.__dandriftJikeTokens || (window.__dandriftJikeTokens = { access: null, refresh: null });
+
+      const recordHeader = (name, value) => {
+        if (!name || typeof value !== 'string' || !value.trim()) return;
+        const lower = String(name).toLowerCase();
+        if (lower === 'x-jike-access-token') store.access = value;
+        if (lower === 'x-jike-refresh-token') store.refresh = value;
+      };
+
+      const scanHeaders = (headers) => {
+        if (!headers) return;
+        try {
+          if (typeof headers.forEach === 'function') {
+            headers.forEach((v, k) => recordHeader(k, v));
+          } else if (Array.isArray(headers)) {
+            for (const pair of headers) {
+              if (Array.isArray(pair) && pair.length >= 2) recordHeader(pair[0], pair[1]);
+            }
+          } else if (typeof headers === 'object') {
+            for (const k of Object.keys(headers)) recordHeader(k, headers[k]);
+          }
+        } catch (_) {}
+      };
+
+      const scanObject = (obj, depth) => {
+        if (!obj || typeof obj !== 'object' || depth > 4) return;
+        for (const k of Object.keys(obj)) {
+          const val = obj[k];
+          const norm = k.toLowerCase().replace(/[-_]/g, '');
+          if (typeof val === 'string' && val.trim()) {
+            if (norm === 'xjikeaccesstoken' || norm === 'accesstoken') store.access = val;
+            else if (norm === 'xjikerefreshtoken' || norm === 'refreshtoken') store.refresh = val;
+          } else if (val && typeof val === 'object') {
+            scanObject(val, depth + 1);
+          }
+        }
+      };
+
+      if (typeof window.fetch === 'function') {
+        const origFetch = window.fetch.bind(window);
+        window.fetch = function(input, init) {
+          try {
+            if (init && init.headers) scanHeaders(init.headers);
+            if (input && typeof input === 'object' && input.headers) scanHeaders(input.headers);
+          } catch (_) {}
+          const promise = origFetch.apply(this, arguments);
+          try {
+            promise.then((res) => {
+              try {
+                if (res && res.headers) {
+                  recordHeader('x-jike-access-token', res.headers.get('x-jike-access-token'));
+                  recordHeader('x-jike-refresh-token', res.headers.get('x-jike-refresh-token'));
+                }
+                const url = (res && res.url) ? String(res.url) : '';
+                if ((!store.access || !store.refresh) && url.includes('ruguoapp.com') && typeof res.clone === 'function') {
+                  res.clone().json().then((body) => scanObject(body, 0)).catch(() => {});
+                }
+              } catch (_) {}
+            }).catch(() => {});
+          } catch (_) {}
+          return promise;
+        };
+      }
+
+      if (window.XMLHttpRequest && window.XMLHttpRequest.prototype) {
+        const proto = window.XMLHttpRequest.prototype;
+        const origSetHeader = proto.setRequestHeader;
+        proto.setRequestHeader = function(name, value) {
+          try { recordHeader(name, value); } catch (_) {}
+          return origSetHeader.apply(this, arguments);
+        };
+        const origSend = proto.send;
+        proto.send = function() {
+          try {
+            this.addEventListener('load', () => {
+              try {
+                recordHeader('x-jike-access-token', this.getResponseHeader('x-jike-access-token'));
+                recordHeader('x-jike-refresh-token', this.getResponseHeader('x-jike-refresh-token'));
+              } catch (_) {}
+            });
+          } catch (_) {}
+          return origSend.apply(this, arguments);
+        };
+      }
+    })();
+    """#
+
+    /// 从页面运行时拦截缓存、`localStorage` 与 `sessionStorage`（含嵌套 JSON）提取双 Token，返回 JSON 字符串。
+    private static let tokenExtractionScript = #"""
+    (() => {
+      let access = null;
+      let refresh = null;
+
+      const assign = (kind, val) => {
+        if (typeof val !== 'string') return;
+        const trimmed = val.trim();
+        if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return;
+        if (kind === 'access' && !access) access = trimmed;
+        if (kind === 'refresh' && !refresh) refresh = trimmed;
+      };
+
+      const scanObject = (obj, depth) => {
+        if (!obj || typeof obj !== 'object' || depth > 5) return;
+        for (const k of Object.keys(obj)) {
+          const val = obj[k];
+          const norm = k.toLowerCase().replace(/[-_]/g, '');
+          if (typeof val === 'string') {
+            if (norm === 'xjikeaccesstoken' || norm === 'accesstoken') assign('access', val);
+            else if (norm === 'xjikerefreshtoken' || norm === 'refreshtoken') assign('refresh', val);
+          } else if (val && typeof val === 'object') {
+            scanObject(val, depth + 1);
+          }
+        }
+      };
+
+      try {
+        if (window.__dandriftJikeTokens) {
+          assign('access', window.__dandriftJikeTokens.access);
+          assign('refresh', window.__dandriftJikeTokens.refresh);
+        }
+      } catch (_) {}
+
+      const scanStorage = (storage) => {
+        if (!storage) return;
+        try {
+          assign('access', storage.getItem('x-jike-access-token'));
+          assign('refresh', storage.getItem('x-jike-refresh-token'));
+          if (access && refresh) return;
+          for (let i = 0; i < storage.length; i++) {
+            const key = storage.key(i);
+            if (!key) continue;
+            const raw = storage.getItem(key);
+            if (typeof raw !== 'string' || !raw.trim()) continue;
+            const norm = key.toLowerCase().replace(/[-_]/g, '');
+            if (norm.includes('accesstoken')) assign('access', raw);
+            else if (norm.includes('refreshtoken')) assign('refresh', raw);
+            const t = raw.trim();
+            if ((!access || !refresh) && t.startsWith('{') && t.endsWith('}')) {
+              try {
+                scanObject(JSON.parse(t), 0);
+              } catch (_) {}
+            }
+            if (access && refresh) break;
+          }
+        } catch (_) {}
+      };
+
+      scanStorage(window.localStorage);
+      if (!access || !refresh) scanStorage(window.sessionStorage);
+
+      return JSON.stringify({ access: access || '', refresh: refresh || '' });
+    })()
+    """#
+
+    /// 同步分离并释放当前会话的轮询、WebView 与窗口，返回待异步清理的 `WKWebsiteDataStore`。
+    private func detachSessionResourcesImmediately() -> WKWebsiteDataStore? {
         pollingTask?.cancel()
         pollingTask = nil
 
@@ -242,19 +432,24 @@ final class JikeWebSessionLoginController: NSObject, NSWindowDelegate, WKNavigat
             self.webView = nil
         }
 
-        if let dataStore = websiteDataStore {
-            let types = WKWebsiteDataStore.allWebsiteDataTypes()
-            await dataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
-            self.websiteDataStore = nil
-        }
+        let detachedDataStore = websiteDataStore
+        self.websiteDataStore = nil
 
         if let window = loginWindow {
+            self.loginWindow = nil
             window.delegate = nil
             window.orderOut(nil)
             window.close()
-            self.loginWindow = nil
         }
         self.statusLabel = nil
+        return detachedDataStore
+    }
+
+    private func cleanupSessionResources() async {
+        if let detachedDataStore = detachSessionResourcesImmediately() {
+            let types = WKWebsiteDataStore.allWebsiteDataTypes()
+            await detachedDataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
+        }
     }
 
     // MARK: - View Construction

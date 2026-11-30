@@ -18,9 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `JikeAdapter` 完整实现 `.webSessionDirect` 直发（`POST /1.0/originalPosts/create`）、两步七牛图片上传（`GET upload.ruguoapp.com/token` → 无 `x-jike-access-token` 头直传 `POST upload.qiniup.com/` 并按顺序组装 `pictureKeys`）与 `fetchDraftSuggestions` 推荐圈子拉取（同时复用于设置页 `testConnection()`），并保留 `.clipboardHandoff` 兜底；
     - 新增 `JikeTokenRefreshCoordinator`（Actor 单飞并发防重入）与 `JikeWebSessionTokenParser`，遇到 `401` 时通过 `POST /app_auth_tokens.refresh` 刷新并兼容响应头与 JSON 响应体提取新 Token 回写 Keychain 后重试原请求一次，全链路对 Token 与七牛 `uptoken` 严格脱敏。
   - **`QuickRouteApp` 扫码登录与 UI 交互**：
-    - 新增 `JikeWebSessionLoginController`（原生 `WKWebView` + `WKWebsiteDataStore.nonPersistent()` 隔离打开 `https://web.okjike.com`），扫码登录后自动清理提取 `localStorage`（并兜底检查 `WKHTTPCookieStore`）中的双 Token 写入 Keychain 并销毁临时浏览数据；
-    - 设置页 `JikeDestinationEditor` 支持模式切换、按需检查/扫码登录/清除登录态、折叠手动填入 Token、默认圈子配置与非官方会话风险提示；
-    - 主悬浮窗 `CapturePanelView` 在勾选直发即刻时展示紧凑单行即刻圈子选择条（防抖拉取推荐圈子、单点切换、绝不弹窗打断输入）。
+    - 新增 `JikeWebSessionLoginController`（原生 `WKWebView` + `WKWebsiteDataStore.nonPersistent()` 隔离打开 `https://web.okjike.com`，配置标准 macOS Safari UA），扫码登录后经请求/响应头拦截、全量 `localStorage`/`sessionStorage` 扫描与 `WKHTTPCookieStore` 兜底自动提取双 Token 写入 Keychain 并销毁临时浏览数据；
+    - 设置页 `JikeDestinationEditor` 支持模式切换、按需检查/扫码登录/清除登录态、折叠手动填入 Token、默认圈子配置与非官方会话风险提示，并将设置窗口层级由 `.floating` 调整为 `.normal` 避免遮挡扫码登录等其他窗口；
+    - 主悬浮窗 `CapturePanelView` 在勾选直发即刻时展示可自动换行的紧凑即刻圈子选择区（`FlowLayout`，防抖拉取推荐圈子、单点切换、绝不弹窗打断输入）。
   - **文档与测试**：同步更新 `docs/01`–`05`、`README.md`，并在 `Tests/QuickRouteTests` 落地 `TC-CORE-07`、`TC-UI-15` 与 `TC-JIKE-05`..`11` 全量隔离单元测试。
 
 ### Fixed

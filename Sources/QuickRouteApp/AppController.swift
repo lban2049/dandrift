@@ -1281,7 +1281,7 @@ final class AppController {
         window.titlebarAppearsTransparent = true
         window.setContentSize(NSSize(width: 780, height: 560))
         window.isReleasedWhenClosed = false
-        window.level = .floating
+        window.level = .normal
         window.center()
         self.settingsWindow = window
         return window
