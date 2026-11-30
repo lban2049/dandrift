@@ -32,6 +32,7 @@ struct SettingsView: View {
         .frame(width: 780, height: 560)
         .onAppear {
             controller.permissionManager.refresh()
+            controller.refreshLaunchAtLoginStatus()
             applyPendingSelectionIfNeeded()
         }
         .onChange(of: controller.requestedSettingsSelection) { _, _ in
@@ -334,6 +335,89 @@ struct SettingsView: View {
                     title: "通用与快捷键"
                 )
 
+                SettingsSection("启动与常驻", systemImage: "power") {
+                    StatusPill(
+                        text: controller.launchAtLoginState.statusBadgeText,
+                        color: launchAtLoginStatusColor
+                    )
+                } content: {
+                    SettingsRow(
+                        title: "开机自动启动",
+                        subtitle: launchAtLoginRowSubtitle
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { controller.launchAtLoginState.isToggleOn },
+                                set: { newValue in
+                                    controller.setLaunchAtLoginEnabled(newValue)
+                                }
+                            )
+                        )
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .disabled(!controller.launchAtLoginState.isBundleEnvironmentSupported)
+                    }
+
+                    if controller.launchAtLoginState.requiresUserApproval {
+                        SettingsCardDivider()
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.orange)
+                                    .padding(.top, 1.5)
+
+                                Text(controller.launchAtLoginState.guidanceMessage ?? "需要在「系统设置 → 通用 → 登录项」中批准后才能生效。")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+
+                            HStack(spacing: 8) {
+                                Button("打开系统登录项设置") {
+                                    controller.openSystemLoginItemsSettings()
+                                }
+                                .controlSize(.small)
+                                .buttonStyle(.borderedProminent)
+
+                                Button("刷新状态") {
+                                    controller.refreshLaunchAtLoginStatus()
+                                }
+                                .controlSize(.small)
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    } else if let guidance = controller.launchAtLoginState.guidanceMessage {
+                        SettingsCardDivider()
+
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                                .padding(.top, 1.5)
+
+                            Text(guidance)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                    }
+
+                    if let errorMessage = controller.launchAtLoginState.errorMessage {
+                        SettingsCardDivider()
+
+                        DiagnosticBanner(message: errorMessage, isError: true)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                    }
+                }
+
                 SettingsSection("全局快捷键", systemImage: "command") {
                     Button("恢复默认") {
                         KeyboardShortcuts.reset(.textCapture, .screenshotCapture)
@@ -416,6 +500,9 @@ struct SettingsView: View {
                 }
             }
             .padding(24)
+        }
+        .onAppear {
+            controller.refreshLaunchAtLoginStatus()
         }
     }
 
@@ -574,6 +661,29 @@ struct SettingsView: View {
         guard let pending = controller.requestedSettingsSelection else { return }
         selection = pending
         controller.requestedSettingsSelection = nil
+    }
+
+    private var launchAtLoginStatusColor: Color {
+        guard controller.launchAtLoginState.isBundleEnvironmentSupported else {
+            return .orange
+        }
+        switch controller.launchAtLoginState.status {
+        case .enabled:
+            return .green
+        case .requiresApproval:
+            return .orange
+        case .notRegistered:
+            return .secondary
+        case .notFound:
+            return .red
+        }
+    }
+
+    private var launchAtLoginRowSubtitle: String {
+        if controller.environment.isDevelopment {
+            return "登录 macOS 后自动在菜单栏常驻；当前开发版（\(controller.environment.displayName)）按独立 Bundle ID 注册"
+        }
+        return "登录 macOS 后自动在菜单栏常驻，随时通过全局热键唤起捕捉面板"
     }
 }
 

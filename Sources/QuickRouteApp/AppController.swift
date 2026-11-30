@@ -40,6 +40,8 @@ final class AppController {
     let clipboardService: ClipboardService
     let workspaceOpener: SystemWorkspaceOpener
     let permissionManager: PermissionManager
+    let launchAtLoginManager: any LaunchAtLoginManaging
+    let launchAtLoginState: LaunchAtLoginState
     private(set) var adapterRegistry: AdapterRegistry
     let coordinator: PublishCoordinator
     let panelState: CapturePanelState
@@ -89,7 +91,10 @@ final class AppController {
     private var autoCloseTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
 
-    init(environment: QuickRouteEnvironment = .current) {
+    init(
+        environment: QuickRouteEnvironment = .current,
+        launchAtLoginManager: any LaunchAtLoginManaging = SystemLaunchAtLoginManager()
+    ) {
         let keychain = KeychainStore(service: environment.keychainService)
         let configStore = ConfigStore(
             directoryURL: environment.applicationSupportDirectoryURL(),
@@ -137,6 +142,8 @@ final class AppController {
         self.clipboardService = clipboardService
         self.workspaceOpener = workspaceOpener
         self.permissionManager = PermissionManager()
+        self.launchAtLoginManager = launchAtLoginManager
+        self.launchAtLoginState = LaunchAtLoginState(manager: launchAtLoginManager)
         self.adapterRegistry = adapterRegistry
         self.coordinator = coordinator
         self.appSettings = initialSettings
@@ -235,6 +242,7 @@ final class AppController {
     /// 打开 `P5` 设置与权限窗口（`Cmd+,` 或菜单栏入口），支持直达指定分栏或出口详情。
     func openSettingsWindow(selecting selection: SettingsSelection? = nil) {
         permissionManager.refresh()
+        refreshLaunchAtLoginStatus()
         if let selection {
             requestedSettingsSelection = selection
         }
@@ -335,6 +343,28 @@ final class AppController {
             permissionGuidanceMessage = nil
             showToast("屏幕录制权限已就绪")
         }
+    }
+
+    /// 刷新系统登录项真实状态，并在初始化完成后同步消除 `AppSettings.launchAtLogin` 漂移。
+    func refreshLaunchAtLoginStatus() {
+        launchAtLoginState.refresh()
+        guard hasBootstrapped else { return }
+        if launchAtLoginState.syncSettingsIfNeeded(&appSettings) {
+            persistSettingsAsync(appSettings)
+        }
+    }
+
+    /// 开启或关闭开机自启动，并将最终系统状态同步持久化到 `AppSettings.launchAtLogin`。
+    func setLaunchAtLoginEnabled(_ enabled: Bool) {
+        _ = launchAtLoginState.setEnabled(enabled)
+        if launchAtLoginState.syncSettingsIfNeeded(&appSettings) {
+            persistSettingsAsync(appSettings)
+        }
+    }
+
+    /// 打开 macOS「系统设置 → 通用 → 登录项」以便用户批准或管理登录项。
+    func openSystemLoginItemsSettings() {
+        _ = launchAtLoginState.openSystemSettingsLoginItems()
     }
 
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {
@@ -925,6 +955,7 @@ final class AppController {
         ) { _ in
             Task { @MainActor in
                 AppController.shared.permissionManager.refresh()
+                AppController.shared.refreshLaunchAtLoginStatus()
             }
         }
     }
@@ -937,9 +968,19 @@ final class AppController {
     private func loadInitialConfigurationAndDraft() async {
         let configExists = FileManager.default.fileExists(atPath: configStore.configFileURL.path)
         var loadedConfig = (try? await configStore.load()) ?? StoredConfiguration()
+        var needsSaveConfig = false
 
         if !configExists || loadedConfig.destinations.isEmpty {
             loadedConfig.destinations = Self.defaultPresetDestinations()
+            needsSaveConfig = true
+        }
+
+        launchAtLoginState.refresh()
+        if launchAtLoginState.syncSettingsIfNeeded(&loadedConfig.settings) {
+            needsSaveConfig = true
+        }
+
+        if needsSaveConfig {
             loadedConfig = (try? await configStore.save(loadedConfig)) ?? loadedConfig
         }
 
