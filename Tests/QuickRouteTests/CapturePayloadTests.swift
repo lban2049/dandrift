@@ -390,4 +390,90 @@ struct CapturePayloadTests {
         let decodedUpdated = try JSONDecoder().decode(XDestinationSettings.self, from: encoded)
         #expect(decodedUpdated == updated)
     }
+
+    @Test("TC-CORE-07: JikeDestinationSettings, CapturePayload.jikeTopicID, and JikeTopicOption backward compatibility")
+    func jikeModelsBackwardCompatibilityAndRoundTrip() throws {
+        // 1) New settings default to .webSessionDirect with Keychain key references
+        let freshSettings = JikeDestinationSettings()
+        #expect(freshSettings.mode == .webSessionDirect)
+        #expect(freshSettings.accessTokenKeychainKey == JikeDestinationSettings.defaultAccessTokenKeychainKey)
+        #expect(freshSettings.refreshTokenKeychainKey == JikeDestinationSettings.defaultRefreshTokenKeychainKey)
+        #expect(freshSettings.defaultTopicID == nil)
+        #expect(freshSettings.defaultTopicName == nil)
+        #expect(freshSettings.autoOpenBrowser == true)
+        #expect(freshSettings.imageClipboardStrategy == .preferText)
+
+        // 2) Legacy JSON without `mode` decodes cleanly to .clipboardHandoff with default Keychain keys
+        let legacyJikeJSON = """
+        {
+          "autoOpenBrowser": false,
+          "imageClipboardStrategy": "preferFirstImage"
+        }
+        """
+        let decodedLegacySettings = try JSONDecoder().decode(
+            JikeDestinationSettings.self,
+            from: Data(legacyJikeJSON.utf8)
+        )
+        #expect(decodedLegacySettings.mode == .clipboardHandoff)
+        #expect(decodedLegacySettings.autoOpenBrowser == false)
+        #expect(decodedLegacySettings.imageClipboardStrategy == .preferFirstImage)
+        #expect(decodedLegacySettings.accessTokenKeychainKey == JikeDestinationSettings.defaultAccessTokenKeychainKey)
+        #expect(decodedLegacySettings.refreshTokenKeychainKey == JikeDestinationSettings.defaultRefreshTokenKeychainKey)
+
+        // 3) Round-trip settings with defaultTopicID / defaultTopicName
+        let configuredSettings = JikeDestinationSettings(
+            mode: .webSessionDirect,
+            autoOpenBrowser: true,
+            imageClipboardStrategy: .preferText,
+            accessTokenKeychainKey: "quickroute.jike.access_token",
+            refreshTokenKeychainKey: "quickroute.jike.refresh_token",
+            defaultTopicID: "example-topic-id-01",
+            defaultTopicName: "独立开发日常"
+        )
+        let encodedSettings = try JSONEncoder().encode(configuredSettings)
+        let decodedSettings = try JSONDecoder().decode(JikeDestinationSettings.self, from: encodedSettings)
+        #expect(decodedSettings == configuredSettings)
+
+        // 4) Legacy CapturePayload JSON without `jikeTopicID` decodes with nil
+        let payloadID = UUID()
+        let legacyPayloadJSON = #"{"id":"\#(payloadID.uuidString)","text":"旧版载荷","images":[],"createdAt":0}"#
+        let decodedLegacyPayload = try JSONDecoder().decode(
+            CapturePayload.self,
+            from: Data(legacyPayloadJSON.utf8)
+        )
+        #expect(decodedLegacyPayload.id == payloadID)
+        #expect(decodedLegacyPayload.text == "旧版载荷")
+        #expect(decodedLegacyPayload.jikeTopicID == nil)
+
+        // 5) CapturePayload with jikeTopicID survives PendingRetryItem round-trip
+        let topicPayload = CapturePayload(
+            text: "发到指定圈子",
+            jikeTopicID: "example-topic-id-99"
+        )
+        let retryItem = PendingRetryItem(
+            payload: topicPayload,
+            failedDestinations: [
+                FailedDestinationEntry(
+                    destinationID: UUID(),
+                    destinationName: "即刻",
+                    errorMessage: "timeout"
+                )
+            ]
+        )
+        let retryData = try JSONEncoder().encode(retryItem)
+        let decodedRetry = try JSONDecoder().decode(PendingRetryItem.self, from: retryData)
+        #expect(decodedRetry.payload.jikeTopicID == "example-topic-id-99")
+
+        // 6) JikeTopicOption Codable & Equatable
+        let topic = JikeTopicOption(
+            id: "example-topic-id-01",
+            content: "独立开发日常",
+            label: "RECOMMEND",
+            subscribersDescription: "1.2w 关注",
+            enableForUserPost: true
+        )
+        let topicData = try JSONEncoder().encode(topic)
+        let decodedTopic = try JSONDecoder().decode(JikeTopicOption.self, from: topicData)
+        #expect(decodedTopic == topic)
+    }
 }

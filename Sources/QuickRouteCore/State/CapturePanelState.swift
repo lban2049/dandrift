@@ -75,6 +75,18 @@ public final class CapturePanelState {
     /// 是否处于非空按 `Esc` 触发的“丢弃 / 保留继续”二次确认状态。
     public private(set) var pendingDiscardConfirmation: Bool
 
+    /// 当前会话选中的即刻目标圈子 ID（`nil` 表示不选圈子）。
+    public private(set) var selectedJikeTopicID: String?
+
+    /// 当前会话拉取到的即刻推荐圈子列表。
+    public private(set) var jikeSuggestedTopics: [JikeTopicOption]
+
+    /// 即刻推荐圈子是否正在加载。
+    public private(set) var isLoadingJikeTopics: Bool
+
+    /// 即刻推荐圈子最近一次静默加载失败摘要（可选，仅辅助展示）。
+    public private(set) var jikeTopicsError: String?
+
     /// 面板当前是否已处于关闭请求完成状态。
     public private(set) var isClosed: Bool
 
@@ -104,8 +116,51 @@ public final class CapturePanelState {
             id: sessionPayloadID,
             text: text,
             images: images,
+            jikeTopicID: isDirectJikeSelected ? selectedJikeTopicID : nil,
             createdAt: sessionCreatedAt
         )
+    }
+
+    /// 当前已勾选的即刻直发模式配置（仅当启用且已勾选的即刻出口为 `.webSessionDirect` 时非空）。
+    public var selectedDirectJikeSettings: JikeDestinationSettings? {
+        for destination in enabledDestinations where destination.kind == .jike && selectedDestinationIDs.contains(destination.id) {
+            if case let .jike(jikeSettings) = destination.settings,
+               jikeSettings.mode == .webSessionDirect {
+                return jikeSettings
+            }
+        }
+        return nil
+    }
+
+    /// 当前是否勾选了处于 `.webSessionDirect` 直发模式的即刻出口。
+    public var isDirectJikeSelected: Bool {
+        selectedDirectJikeSettings != nil
+    }
+
+    /// 当前生效的即刻直发默认圈子选项（若已配置 `defaultTopicID`）。
+    public var jikeDefaultTopicOption: JikeTopicOption? {
+        guard let jikeSettings = activeDirectJikeSettings(),
+              let defaultID = jikeSettings.defaultTopicID else {
+            return nil
+        }
+        return JikeTopicOption(
+            id: defaultID,
+            content: jikeSettings.defaultTopicName ?? defaultID
+        )
+    }
+
+    /// 浮窗即刻圈子选择条应展示的去重有序圈子列表（默认圈子置前 + 推荐圈子）。
+    public var displayedJikeTopics: [JikeTopicOption] {
+        var result: [JikeTopicOption] = []
+        var seenIDs = Set<String>()
+
+        if let defaultTopic = jikeDefaultTopicOption, seenIDs.insert(defaultTopic.id).inserted {
+            result.append(defaultTopic)
+        }
+        for topic in jikeSuggestedTopics where !topic.id.isEmpty && seenIDs.insert(topic.id).inserted {
+            result.append(topic)
+        }
+        return result
     }
 
     /// 按 X 平台权重规则计算的实时字数统计。
@@ -268,6 +323,10 @@ public final class CapturePanelState {
         self.pendingRetryCount = 0
         self.phase = .editing
         self.pendingDiscardConfirmation = false
+        self.selectedJikeTopicID = nil
+        self.jikeSuggestedTopics = []
+        self.isLoadingJikeTopics = false
+        self.jikeTopicsError = nil
         self.isClosed = false
         self.closeRequestCount = 0
         self.retryQueueStore = retryQueueStore
@@ -276,6 +335,7 @@ public final class CapturePanelState {
         self.sessionPayloadID = UUID()
         self.sessionCreatedAt = dateProvider.now
 
+        self.selectedJikeTopicID = initialJikeTopicID()
         applyInitialSelectionPolicy()
     }
 
@@ -309,8 +369,49 @@ public final class CapturePanelState {
         isClosed = false
         sessionPayloadID = UUID()
         sessionCreatedAt = dateProvider.now
+        resetJikeTopicState()
 
         applyInitialSelectionPolicy()
+    }
+
+    // MARK: - Jike Topic Selection
+
+    /// 切换当前会话选中的即刻圈子 ID（传入 `nil` 或空串表示不选圈子）。
+    public func selectJikeTopic(id: String?) {
+        let trimmed = id?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
+        guard selectedJikeTopicID != normalized else {
+            return
+        }
+        selectedJikeTopicID = normalized
+        scheduleDraftPersistence()
+    }
+
+    /// 更新即刻推荐圈子加载态。
+    public func setJikeTopicsLoading(_ loading: Bool) {
+        isLoadingJikeTopics = loading
+        if loading {
+            jikeTopicsError = nil
+        }
+    }
+
+    /// 更新即刻推荐圈子列表并结束加载态。
+    public func updateJikeSuggestedTopics(_ topics: [JikeTopicOption], error: String? = nil) {
+        var seen = Set<String>()
+        var deduplicated: [JikeTopicOption] = []
+        for topic in topics where !topic.id.isEmpty && topic.enableForUserPost && seen.insert(topic.id).inserted {
+            deduplicated.append(topic)
+        }
+        jikeSuggestedTopics = deduplicated
+        isLoadingJikeTopics = false
+        jikeTopicsError = error
+    }
+
+    /// 清空即刻推荐圈子缓存。
+    public func clearJikeSuggestedTopics() {
+        jikeSuggestedTopics = []
+        isLoadingJikeTopics = false
+        jikeTopicsError = nil
     }
 
     /// 判断指定出口当前是否处于选中状态。
@@ -496,6 +597,7 @@ public final class CapturePanelState {
         failedDestinationErrors = [:]
         pendingDiscardConfirmation = false
         phase = .editing
+        resetJikeTopicState()
 
         try? await retryQueueStore?.clearDraft()
         requestImmediateClose()
@@ -520,7 +622,8 @@ public final class CapturePanelState {
         _ results: [UUID: Result<PublishReceipt, AdapterError>],
         pendingRetryCount: Int? = nil
     ) async {
-        var successNames: [String] = []
+        var publishedNames: [String] = []
+        var handedOffItems: [(name: String, message: String)] = []
 
         for destination in enabledDestinations {
             guard let result = results[destination.id] else {
@@ -530,11 +633,17 @@ public final class CapturePanelState {
             case let .success(receipt):
                 succeededDestinationIDs.insert(destination.id)
                 failedDestinationErrors.removeValue(forKey: destination.id)
-                if let detail = receipt.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !detail.isEmpty {
-                    successNames.append("\(destination.name)（\(detail)）")
-                } else {
-                    successNames.append(destination.name)
+                switch receipt.status {
+                case .published, .warning:
+                    if let detail = receipt.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !detail.isEmpty {
+                        publishedNames.append("\(destination.name)（\(detail)）")
+                    } else {
+                        publishedNames.append(destination.name)
+                    }
+                case let .handedOff(message):
+                    let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    handedOffItems.append((name: destination.name, message: trimmedMsg))
                 }
             case let .failure(error):
                 failedDestinationErrors[destination.id] = error.errorDescription ?? String(describing: error)
@@ -548,23 +657,34 @@ public final class CapturePanelState {
                 continue
             }
             switch result {
-            case .success:
+            case let .success(receipt):
                 succeededDestinationIDs.insert(destinationID)
                 failedDestinationErrors.removeValue(forKey: destinationID)
+                switch receipt.status {
+                case .published, .warning:
+                    if let detail = receipt.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !detail.isEmpty {
+                        publishedNames.append("出口（\(detail)）")
+                    } else {
+                        publishedNames.append("出口")
+                    }
+                case let .handedOff(message):
+                    let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    handedOffItems.append((name: "出口", message: trimmedMsg))
+                }
             case let .failure(error):
                 failedDestinationErrors[destinationID] = error.errorDescription ?? String(describing: error)
             }
         }
 
         if failedDestinationErrors.isEmpty {
-            let summary: String
-            if successNames.isEmpty {
-                summary = "发送成功"
-            } else {
-                summary = "已发送：\(successNames.joined(separator: "、"))"
-            }
+            let summary = Self.formatAllSucceededSummary(
+                publishedNames: publishedNames,
+                handedOffItems: handedOffItems
+            )
             self.pendingRetryCount = pendingRetryCount ?? 0
             phase = .allSucceeded(summary: summary)
+            resetJikeTopicState()
             cancelDraftDebounce()
             try? await retryQueueStore?.clearDraft()
         } else {
@@ -582,6 +702,7 @@ public final class CapturePanelState {
         failedDestinationErrors = [:]
         pendingDiscardConfirmation = false
         phase = .editing
+        resetJikeTopicState()
         try? await retryQueueStore?.clearDraft()
         requestImmediateClose()
     }
@@ -603,6 +724,9 @@ public final class CapturePanelState {
         suppressDraftDebounce = true
         text = snapshot.text
         images = snapshot.images
+        if let topicID = snapshot.jikeTopicID, activeDirectJikeSettings() != nil {
+            selectedJikeTopicID = topicID
+        }
         suppressDraftDebounce = false
     }
 
@@ -683,11 +807,61 @@ public final class CapturePanelState {
             let snapshot = DraftRecoverySnapshot(
                 text: text,
                 images: images,
+                jikeTopicID: isDirectJikeSelected ? selectedJikeTopicID : nil,
                 updatedAt: dateProvider.now
             )
             try? await retryQueueStore.saveDraft(snapshot)
         } else {
             try? await retryQueueStore.clearDraft()
+        }
+    }
+
+    private func activeDirectJikeSettings() -> JikeDestinationSettings? {
+        for destination in enabledDestinations where destination.kind == .jike {
+            if case let .jike(jikeSettings) = destination.settings,
+               jikeSettings.mode == .webSessionDirect {
+                return jikeSettings
+            }
+        }
+        return nil
+    }
+
+    private func initialJikeTopicID() -> String? {
+        activeDirectJikeSettings()?.defaultTopicID
+    }
+
+    private func resetJikeTopicState() {
+        selectedJikeTopicID = initialJikeTopicID()
+        jikeSuggestedTopics = []
+        isLoadingJikeTopics = false
+        jikeTopicsError = nil
+    }
+
+    private static func formatAllSucceededSummary(
+        publishedNames: [String],
+        handedOffItems: [(name: String, message: String)]
+    ) -> String {
+        switch (publishedNames.isEmpty, handedOffItems.isEmpty) {
+        case (true, true):
+            return "发送成功"
+        case (false, true):
+            return "已发送：\(publishedNames.joined(separator: "、"))"
+        case (true, false):
+            if handedOffItems.count == 1 {
+                let item = handedOffItems[0]
+                return item.message.isEmpty
+                    ? "已移交网页端：\(item.name)"
+                    : "已移交网页端（\(item.name)）：\(item.message)"
+            }
+            let parts = handedOffItems.map { item in
+                item.message.isEmpty ? item.name : "\(item.name)（\(item.message)）"
+            }
+            return "已移交网页端：\(parts.joined(separator: "；"))"
+        case (false, false):
+            let handoffParts = handedOffItems.map { item in
+                item.message.isEmpty ? item.name : "\(item.name)（\(item.message)）"
+            }
+            return "已发送：\(publishedNames.joined(separator: "、"))；已移交：\(handoffParts.joined(separator: "；"))"
         }
     }
 

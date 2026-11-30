@@ -87,6 +87,11 @@ final class AppController {
     private var queueWindow: NSWindow?
     private var onboardingWindow: NSWindow?
     private let xOAuthSessionController = XOAuthSessionController()
+    private let jikeWebSessionLoginController = JikeWebSessionLoginController()
+    private let xTokenRefreshCoordinator = XTokenRefreshCoordinator()
+    private let jikeTokenRefreshCoordinator = JikeTokenRefreshCoordinator()
+    private var jikeTopicDebounceTask: Task<Void, Never>?
+    private var jikeTopicFetchGeneration: Int = 0
     private var toastTask: Task<Void, Never>?
     private var autoCloseTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
@@ -118,12 +123,16 @@ final class AppController {
         )
         let initialMediaHostReady = initialMediaHost.isConfigured
 
+        let xTokenRefreshCoordinator = XTokenRefreshCoordinator()
+        let jikeTokenRefreshCoordinator = JikeTokenRefreshCoordinator()
         let dependencies = AdapterDependencies(
             keychain: keychain,
             httpTransport: httpTransport,
             clipboard: clipboardService,
             workspace: workspaceOpener,
-            mediaHost: initialMediaHost
+            mediaHost: initialMediaHost,
+            xTokenRefreshCoordinator: xTokenRefreshCoordinator,
+            jikeTokenRefreshCoordinator: jikeTokenRefreshCoordinator
         )
         let adapterRegistry = AdapterRegistry(dependencies: dependencies)
         let coordinator = PublishCoordinator(
@@ -612,6 +621,70 @@ final class AppController {
         return !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    // MARK: - Jike Web Session Credentials & Topic Suggestions
+
+    /// 发起内置 `WKWebView` 扫码登录即刻并写入 Keychain。
+    @discardableResult
+    func authorizeJikeDestination(_ destination: DestinationConfig) async throws -> JikeWebSessionTokens {
+        guard destination.kind == .jike, case let .jike(jikeSettings) = destination.settings else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与即刻适配器不匹配。")
+        }
+
+        await saveDestination(destination)
+
+        return try await jikeWebSessionLoginController.login(
+            keychain: keychainStore,
+            accessTokenKeychainKey: jikeSettings.accessTokenKeychainKey,
+            refreshTokenKeychainKey: jikeSettings.refreshTokenKeychainKey,
+            presentationWindow: settingsWindow
+        )
+    }
+
+    /// 清除 Keychain 中保存的即刻网页会话 Access/Refresh Token。
+    func clearJikeCredentials(for destination: DestinationConfig) throws {
+        guard destination.kind == .jike, case let .jike(jikeSettings) = destination.settings else {
+            return
+        }
+        try keychainStore.delete(forKey: jikeSettings.accessTokenKeychainKey)
+        try keychainStore.delete(forKey: jikeSettings.refreshTokenKeychainKey)
+    }
+
+    /// 仅查询当前进程内 Keychain 内存缓存的即刻 Access Token，绝不触发系统钥匙串读取。
+    func cachedJikeAccessTokenLookup(for destination: DestinationConfig) -> KeychainCacheLookup {
+        guard destination.kind == .jike, case let .jike(jikeSettings) = destination.settings else {
+            return .knownMissing
+        }
+        return cachedKeychainSecretIfLoaded(forKey: jikeSettings.accessTokenKeychainKey)
+    }
+
+    /// 仅查询当前进程内 Keychain 内存缓存的即刻 Refresh Token，绝不触发系统钥匙串读取。
+    func cachedJikeRefreshTokenLookup(for destination: DestinationConfig) -> KeychainCacheLookup {
+        guard destination.kind == .jike, case let .jike(jikeSettings) = destination.settings else {
+            return .knownMissing
+        }
+        return cachedKeychainSecretIfLoaded(forKey: jikeSettings.refreshTokenKeychainKey)
+    }
+
+    /// 按需读取 Keychain 中保存的即刻 Access Token 状态，透传授权取消/失败错误。
+    func checkJikeAccessTokenStatus(for destination: DestinationConfig) -> KeychainReadResult {
+        guard destination.kind == .jike, case let .jike(jikeSettings) = destination.settings else {
+            return .notFound
+        }
+        return loadKeychainSecretResult(forKey: jikeSettings.accessTokenKeychainKey)
+    }
+
+    /// 按需拉取即刻推荐圈子列表（设置页默认圈子挑选与浮窗防抖推荐共用）。
+    func fetchJikeDraftSuggestions(
+        for destination: DestinationConfig,
+        content: String,
+        limit: Int = 5
+    ) async throws -> [JikeTopicOption] {
+        guard let adapter = adapterRegistry.makeAdapter(for: destination) as? JikeAdapter else {
+            throw AdapterError.invalidConfiguration(reason: "出口配置类型与即刻适配器不匹配。")
+        }
+        return try await adapter.fetchDraftSuggestions(content: content, limit: limit)
+    }
+
     func saveKeychainSecret(_ value: String, forKey key: String) throws {
         let trimmedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
@@ -707,6 +780,22 @@ final class AppController {
     func toggleDestination(id: UUID) {
         panelState.toggleDestination(id: id)
         syncSelectionSettingsFromPanel()
+        if panelState.isDirectJikeSelected {
+            scheduleJikeTopicSuggestionsRefresh(immediate: true)
+        } else {
+            cancelJikeTopicSuggestionsFetch()
+        }
+    }
+
+    func selectJikeTopic(id: String?) {
+        panelState.selectJikeTopic(id: id)
+    }
+
+    func handleCaptureTextChangedForJikeTopics() {
+        guard panelState.isDirectJikeSelected, panelState.phase != .submitting else {
+            return
+        }
+        scheduleJikeTopicSuggestionsRefresh(immediate: false)
     }
 
     func removeImage(id: UUID) {
@@ -748,6 +837,7 @@ final class AppController {
     func confirmDiscardDraft() {
         let imageURLs = panelState.images.map(\.localURL)
         autoCloseTask?.cancel()
+        cancelJikeTopicSuggestionsFetch()
         activePendingRetryItem = nil
         lastWarningNotices = []
         Task { @MainActor [weak self] in
@@ -760,6 +850,7 @@ final class AppController {
 
     func stashFailedToQueueAndClose() {
         autoCloseTask?.cancel()
+        cancelJikeTopicSuggestionsFetch()
         activePendingRetryItem = nil
         lastWarningNotices = []
         Task { @MainActor [weak self] in
@@ -848,6 +939,7 @@ final class AppController {
         let currentPayload = panelState.payload
 
         autoCloseTask?.cancel()
+        cancelJikeTopicSuggestionsFetch()
         lastWarningNotices = []
         syncSelectionSettingsFromPanel()
         panelState.beginSubmitting()
@@ -1096,10 +1188,14 @@ final class AppController {
         }
         let window = ensurePanelWindow()
         window.presentAndFocus()
+        if panelState.isDirectJikeSelected {
+            scheduleJikeTopicSuggestionsRefresh(immediate: true)
+        }
     }
 
     private func hidePanelPreservingDraft() {
         autoCloseTask?.cancel()
+        cancelJikeTopicSuggestionsFetch()
         if case .allSucceeded = panelState.phase {
             lastWarningNotices = []
             Task { @MainActor [weak self] in
@@ -1269,7 +1365,9 @@ final class AppController {
             httpTransport: httpTransport,
             clipboard: clipboardService,
             workspace: workspaceOpener,
-            mediaHost: mediaHost
+            mediaHost: mediaHost,
+            xTokenRefreshCoordinator: xTokenRefreshCoordinator,
+            jikeTokenRefreshCoordinator: jikeTokenRefreshCoordinator
         )
         let newRegistry = AdapterRegistry(dependencies: dependencies)
         self.adapterRegistry = newRegistry
@@ -1278,6 +1376,72 @@ final class AppController {
 
         let adapters = newRegistry.makeAdapters(for: destinations, enabledOnly: false)
         await coordinator.replaceAdapters(adapters)
+    }
+
+    private func cancelJikeTopicSuggestionsFetch() {
+        jikeTopicDebounceTask?.cancel()
+        jikeTopicDebounceTask = nil
+        jikeTopicFetchGeneration += 1
+        panelState.setJikeTopicsLoading(false)
+    }
+
+    private func scheduleJikeTopicSuggestionsRefresh(immediate: Bool) {
+        guard panelState.isDirectJikeSelected,
+              let jikeDest = destinations.first(where: { dest in
+                  guard dest.kind == .jike,
+                        dest.isEnabled,
+                        panelState.isDestinationSelected(dest.id),
+                        case let .jike(jikeSettings) = dest.settings else {
+                      return false
+                  }
+                  return jikeSettings.mode == .webSessionDirect
+              }) else {
+            cancelJikeTopicSuggestionsFetch()
+            return
+        }
+
+        jikeTopicDebounceTask?.cancel()
+        jikeTopicFetchGeneration += 1
+        let generation = jikeTopicFetchGeneration
+        let textSnapshot = panelState.text
+        let delay: Duration = immediate ? .milliseconds(80) : .milliseconds(450)
+
+        jikeTopicDebounceTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            }
+            guard !Task.isCancelled, let self, generation == self.jikeTopicFetchGeneration else {
+                return
+            }
+            guard self.panelState.isDirectJikeSelected, self.panelState.phase != .submitting else {
+                self.panelState.setJikeTopicsLoading(false)
+                return
+            }
+
+            self.panelState.setJikeTopicsLoading(true)
+            do {
+                let topics = try await self.fetchJikeDraftSuggestions(
+                    for: jikeDest,
+                    content: textSnapshot,
+                    limit: 5
+                )
+                guard !Task.isCancelled, generation == self.jikeTopicFetchGeneration else {
+                    return
+                }
+                self.panelState.updateJikeSuggestedTopics(topics, error: nil)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, generation == self.jikeTopicFetchGeneration else {
+                    return
+                }
+                // 静默兜底：未登录或网络波动时不弹窗打断输入，保留「不选圈子」与默认圈子
+                self.panelState.updateJikeSuggestedTopics(
+                    self.panelState.jikeSuggestedTopics,
+                    error: nil
+                )
+            }
+        }
     }
 
     private func reindexedSortOrders(_ list: [DestinationConfig]) -> [DestinationConfig] {

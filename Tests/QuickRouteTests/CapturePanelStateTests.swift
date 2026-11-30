@@ -589,4 +589,159 @@ struct CapturePanelStateTests {
             Issue.record("Expected .allSucceeded phase")
         }
     }
+
+    // MARK: - TC-UI-15: Jike topic selection lifecycle & .handedOff summary accuracy
+
+    @Test("TC-UI-15: Manages Jike topic selection lifecycle, suggestion state, and distinguishes .handedOff from published summaries")
+    func jikeTopicLifecycleAndHandedOffSummary() async {
+        let markdown = DestinationConfig(
+            kind: .markdown,
+            name: "Markdown",
+            isEnabled: true,
+            isPublicChannel: false,
+            sortOrder: 0,
+            settings: .markdown(MarkdownDestinationSettings(rootDirectoryPath: "/tmp/quickroute-vault"))
+        )
+        let jikeDirect = DestinationConfig(
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 1,
+            settings: .jike(JikeDestinationSettings(
+                mode: .webSessionDirect,
+                defaultTopicID: "topic-default",
+                defaultTopicName: "默认圈子"
+            ))
+        )
+
+        let state = CapturePanelState(
+            destinations: [markdown, jikeDirect],
+            settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false)
+        )
+
+        // 1) Initial session picks up defaultTopicID
+        #expect(state.selectedJikeTopicID == "topic-default")
+        #expect(state.isDirectJikeSelected == false)
+        #expect(state.payload.jikeTopicID == nil)
+
+        // Selecting direct Jike activates topic exposure in payload
+        state.toggleDestination(id: jikeDirect.id)
+        #expect(state.isDirectJikeSelected == true)
+        #expect(state.payload.jikeTopicID == "topic-default")
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-default"])
+
+        // 2) Suggestions & loading state + deduplication with default topic
+        state.setJikeTopicsLoading(true)
+        #expect(state.isLoadingJikeTopics == true)
+        state.updateJikeSuggestedTopics([
+            JikeTopicOption(id: "topic-default", content: "默认圈子"),
+            JikeTopicOption(id: "topic-swift", content: "Swift 开发")
+        ])
+        #expect(state.isLoadingJikeTopics == false)
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-default", "topic-swift"])
+
+        // User picks suggested topic or clears to nil ("不选圈子")
+        state.selectJikeTopic(id: "topic-swift")
+        #expect(state.payload.jikeTopicID == "topic-swift")
+        state.selectJikeTopic(id: nil)
+        #expect(state.payload.jikeTopicID == nil)
+        state.selectJikeTopic(id: "topic-swift")
+
+        // 3) Partial failure preserves selected topic for retry
+        state.text = "带圈子的即刻动态"
+        state.toggleDestination(id: markdown.id)
+        state.beginSubmitting()
+        await state.applyPublishResults([
+            markdown.id: .success(PublishReceipt(destinationID: markdown.id, status: .published(remoteURL: nil))),
+            jikeDirect.id: .failure(.networkTimeout)
+        ])
+        #expect(state.phase == .partialFailure(failedCount: 1))
+        #expect(state.selectedJikeTopicID == "topic-swift")
+        #expect(state.payload.jikeTopicID == "topic-swift")
+
+        // All succeeded resets selected topic back to default and clears suggestions
+        state.beginSubmitting()
+        await state.applyPublishResults([
+            jikeDirect.id: .success(
+                PublishReceipt(
+                    destinationID: jikeDirect.id,
+                    status: .published(remoteURL: URL(string: "https://web.okjike.com/originalPost/post-1"))
+                )
+            )
+        ])
+        if case let .allSucceeded(summary) = state.phase {
+            #expect(summary.contains("已发送："))
+            #expect(summary.contains("即刻"))
+        } else {
+            Issue.record("Expected .allSucceeded phase")
+        }
+        #expect(state.selectedJikeTopicID == "topic-default")
+        #expect(state.jikeSuggestedTopics.isEmpty)
+
+        // Discard also resets topic selection and suggestions
+        state.beginNewSession()
+        state.text = "草稿"
+        state.selectJikeTopic(id: "topic-other")
+        state.updateJikeSuggestedTopics([JikeTopicOption(id: "topic-other", content: "其他圈子")])
+        await state.confirmDiscard()
+        #expect(state.selectedJikeTopicID == "topic-default")
+        #expect(state.jikeSuggestedTopics.isEmpty)
+
+        // 4) .handedOff summary must NOT report "已发送"
+        let jikeClipboard = DestinationConfig(
+            id: jikeDirect.id,
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 1,
+            settings: .jike(JikeDestinationSettings(mode: .clipboardHandoff))
+        )
+        state.beginNewSession(destinations: [markdown, jikeClipboard])
+        #expect(state.selectedJikeTopicID == nil)
+        #expect(state.isDirectJikeSelected == false)
+
+        // Pure .handedOff
+        state.text = "半自动文案"
+        state.toggleDestination(id: jikeClipboard.id)
+        state.beginSubmitting()
+        await state.applyPublishResults([
+            jikeClipboard.id: .success(
+                PublishReceipt(
+                    destinationID: jikeClipboard.id,
+                    status: .handedOff(message: "文案已复制，已打开即刻网页版")
+                )
+            )
+        ])
+        if case let .allSucceeded(summary) = state.phase {
+            #expect(!summary.contains("已发送"))
+            #expect(summary.contains("即刻"))
+            #expect(summary.contains("文案已复制"))
+        } else {
+            Issue.record("Expected .allSucceeded phase for handedOff")
+        }
+
+        // Mixed .published + .handedOff
+        state.beginNewSession(destinations: [markdown, jikeClipboard])
+        state.text = "混合发送"
+        state.toggleDestination(id: markdown.id)
+        state.toggleDestination(id: jikeClipboard.id)
+        state.beginSubmitting()
+        await state.applyPublishResults([
+            markdown.id: .success(PublishReceipt(destinationID: markdown.id, status: .published(remoteURL: nil))),
+            jikeClipboard.id: .success(
+                PublishReceipt(
+                    destinationID: jikeClipboard.id,
+                    status: .handedOff(message: "文案已复制，已打开即刻网页版")
+                )
+            )
+        ])
+        if case let .allSucceeded(summary) = state.phase {
+            #expect(summary.contains("已发送：Markdown"))
+            #expect(summary.contains("已移交：即刻"))
+        } else {
+            Issue.record("Expected .allSucceeded phase for mixed summary")
+        }
+    }
 }

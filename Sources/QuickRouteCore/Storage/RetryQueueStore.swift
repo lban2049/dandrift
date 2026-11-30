@@ -8,6 +8,9 @@ public struct DraftRecoverySnapshot: Codable, Equatable, Sendable {
     /// 草稿附带的本地图片引用列表。
     public var images: [AttachmentImage]
 
+    /// 可选即刻草稿目标圈子 ID。
+    public var jikeTopicID: String?
+
     /// 最近一次防抖保存时间。
     public var updatedAt: Date
 
@@ -15,10 +18,13 @@ public struct DraftRecoverySnapshot: Codable, Equatable, Sendable {
     public init(
         text: String = "",
         images: [AttachmentImage] = [],
+        jikeTopicID: String? = nil,
         updatedAt: Date = Date()
     ) {
         self.text = text
         self.images = images
+        let trimmedTopic = jikeTopicID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.jikeTopicID = (trimmedTopic?.isEmpty == false) ? trimmedTopic : nil
         self.updatedAt = updatedAt
     }
 }
@@ -198,6 +204,7 @@ public actor RetryQueueStore {
         return DraftRecoverySnapshot(
             text: decoded.text,
             images: validImages,
+            jikeTopicID: decoded.jikeTopicID,
             updatedAt: decoded.updatedAt
         )
     }

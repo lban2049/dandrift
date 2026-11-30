@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 升级即刻（Jike）出口为「网页会话扫码直发（默认）+ 半自动剪贴板（兜底）」双模式，支持无打断直发与选圈子：
+  - **`QuickRouteCore` 模型与状态机**：
+    - `JikeDestinationSettings` 新增 `mode`（`.webSessionDirect` | `.clipboardHandoff`，新建默认 `.webSessionDirect`；向后兼容 `init(from:)` 解码旧版无 `mode` 配置为 `.clipboardHandoff`）、`accessTokenKeychainKey` / `refreshTokenKeychainKey` 引用键以及可选默认圈子字段 `defaultTopicID` / `defaultTopicName`；
+    - 新增 `JikeTopicOption` 模型并在 `CapturePayload`（及 `DraftRecoverySnapshot`）增加向后兼容可选字段 `jikeTopicID`，确保失败进入 `RetryQueueStore` 重试时保留原选圈子；
+    - `CapturePanelState` 维护当前选中圈子、推荐圈子列表与加载态（提交/丢弃/新会话重置，局部失败保留），并在 `SecretFieldDirtyTracker` 新增 `OnDemandJikeCredentialState` 纯 Swift 按需加载与写回保护状态机；
+    - 修正 `CapturePanelState.applyPublishResults` 对 `.handedOff` 回执的汇总展示，半自动兜底模式不再误报为“已发送”。
+  - **`QuickRouteAdapters` 直发与刷新链路**：
+    - `JikeAdapter` 完整实现 `.webSessionDirect` 直发（`POST /1.0/originalPosts/create`）、两步七牛图片上传（`GET upload.ruguoapp.com/token` → 无 `x-jike-access-token` 头直传 `POST upload.qiniup.com/` 并按顺序组装 `pictureKeys`）与 `fetchDraftSuggestions` 推荐圈子拉取（同时复用于设置页 `testConnection()`），并保留 `.clipboardHandoff` 兜底；
+    - 新增 `JikeTokenRefreshCoordinator`（Actor 单飞并发防重入）与 `JikeWebSessionTokenParser`，遇到 `401` 时通过 `POST /app_auth_tokens.refresh` 刷新并兼容响应头与 JSON 响应体提取新 Token 回写 Keychain 后重试原请求一次，全链路对 Token 与七牛 `uptoken` 严格脱敏。
+  - **`QuickRouteApp` 扫码登录与 UI 交互**：
+    - 新增 `JikeWebSessionLoginController`（原生 `WKWebView` + `WKWebsiteDataStore.nonPersistent()` 隔离打开 `https://web.okjike.com`），扫码登录后自动清理提取 `localStorage`（并兜底检查 `WKHTTPCookieStore`）中的双 Token 写入 Keychain 并销毁临时浏览数据；
+    - 设置页 `JikeDestinationEditor` 支持模式切换、按需检查/扫码登录/清除登录态、折叠手动填入 Token、默认圈子配置与非官方会话风险提示；
+    - 主悬浮窗 `CapturePanelView` 在勾选直发即刻时展示紧凑单行即刻圈子选择条（防抖拉取推荐圈子、单点切换、绝不弹窗打断输入）。
+  - **文档与测试**：同步更新 `docs/01`–`05`、`README.md`，并在 `Tests/QuickRouteTests` 落地 `TC-CORE-07`、`TC-UI-15` 与 `TC-JIKE-05`..`11` 全量隔离单元测试。
+
 ### Fixed
 - 修复 macOS 应用列表出现重复 `Dandrift` 图标与开发版 `Dandrift-Dev` 混入系统应用列表的问题：
   - **根因**：`scripts/install-app.sh` 此前在 `./build/Dandrift.app` 构建中转 Release 包并触发 `lsregister -f` 后再拷贝到 `/Applications/Dandrift.app`，未清理中转产物导致两份 `Dandrift.app` 同时被 Spotlight 与 LaunchServices 收录；同时默认 `./build/Dandrift-Dev.app` 处于普通目录且注册了 LaunchServices，使其也出现在系统应用列表中。

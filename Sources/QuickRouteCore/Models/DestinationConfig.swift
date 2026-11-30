@@ -8,7 +8,7 @@ public enum DestinationKind: String, Codable, CaseIterable, Sendable {
     case flomo
     /// X（OAuth 2.0 PKCE、Typefully API、Buffer API 或网页 Intent 兜底）。
     case x
-    /// 即刻半自动（剪贴板 + 网页跳转）。
+    /// 即刻（网页会话扫码直发 + 半自动剪贴板兜底）。
     case jike
     /// 自定义 HTTP / Webhook 模板接口。
     case customWebhook
@@ -304,9 +304,17 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// 即刻半自动出口配置。
+/// 即刻出口配置（支持网页会话直发与半自动剪贴板兜底）。
 public struct JikeDestinationSettings: Codable, Equatable, Sendable {
-    /// 有图时的剪贴板写入策略。
+    /// 即刻发送模式。
+    public enum Mode: String, Codable, CaseIterable, Sendable {
+        /// 网页会话扫码直发（默认）：后台静默发动态、传图并支持选圈子。
+        case webSessionDirect
+        /// 半自动剪贴板兜底：复制正文/首图并按配置打开 `https://web.okjike.com`。
+        case clipboardHandoff
+    }
+
+    /// 有图时的剪贴板写入策略（仅 `.clipboardHandoff` 兜底模式使用）。
     public enum ImageClipboardStrategy: String, Codable, CaseIterable, Sendable {
         /// 优先写入完整文本，同时提示首图可用。
         case preferText
@@ -314,19 +322,99 @@ public struct JikeDestinationSettings: Codable, Equatable, Sendable {
         case preferFirstImage
     }
 
-    /// 提交后是否自动在默认浏览器打开 `https://web.okjike.com`。
+    /// Keychain 中保存即刻 Access Token 的默认键名。
+    public static let defaultAccessTokenKeychainKey = "quickroute.jike.access_token"
+
+    /// Keychain 中保存即刻 Refresh Token 的默认键名。
+    public static let defaultRefreshTokenKeychainKey = "quickroute.jike.refresh_token"
+
+    /// 发送模式（新建默认 `.webSessionDirect`，旧配置缺失该字段时兼容解码为 `.clipboardHandoff`）。
+    public var mode: Mode
+
+    /// 提交后是否自动在默认浏览器打开 `https://web.okjike.com`（兜底模式使用）。
     public var autoOpenBrowser: Bool
 
-    /// 剪贴板优先写入策略。
+    /// 剪贴板优先写入策略（兜底模式使用）。
     public var imageClipboardStrategy: ImageClipboardStrategy
 
-    /// 创建即刻出口配置。
+    /// Keychain 中保存 `x-jike-access-token` 的引用键名（绝不明文写入 `config.json`）。
+    public var accessTokenKeychainKey: String
+
+    /// Keychain 中保存 `x-jike-refresh-token` 的引用键名（绝不明文写入 `config.json`）。
+    public var refreshTokenKeychainKey: String
+
+    /// 可选默认发帖圈子 ID（新会话初始化时自动预选）。
+    public var defaultTopicID: String?
+
+    /// 可选默认发帖圈子名称（用于在尚未拉取推荐列表时展示名称）。
+    public var defaultTopicName: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case autoOpenBrowser
+        case imageClipboardStrategy
+        case accessTokenKeychainKey
+        case refreshTokenKeychainKey
+        case defaultTopicID
+        case defaultTopicName
+    }
+
+    /// 创建即刻出口配置（默认启用 `.webSessionDirect` 直发模式）。
     public init(
+        mode: Mode = .webSessionDirect,
         autoOpenBrowser: Bool = true,
-        imageClipboardStrategy: ImageClipboardStrategy = .preferText
+        imageClipboardStrategy: ImageClipboardStrategy = .preferText,
+        accessTokenKeychainKey: String = JikeDestinationSettings.defaultAccessTokenKeychainKey,
+        refreshTokenKeychainKey: String = JikeDestinationSettings.defaultRefreshTokenKeychainKey,
+        defaultTopicID: String? = nil,
+        defaultTopicName: String? = nil
     ) {
+        self.mode = mode
         self.autoOpenBrowser = autoOpenBrowser
         self.imageClipboardStrategy = imageClipboardStrategy
+        let trimmedAccessKey = accessTokenKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accessTokenKeychainKey = trimmedAccessKey.isEmpty
+            ? Self.defaultAccessTokenKeychainKey
+            : trimmedAccessKey
+        let trimmedRefreshKey = refreshTokenKeychainKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.refreshTokenKeychainKey = trimmedRefreshKey.isEmpty
+            ? Self.defaultRefreshTokenKeychainKey
+            : trimmedRefreshKey
+        let trimmedTopicID = defaultTopicID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultTopicID = (trimmedTopicID?.isEmpty == false) ? trimmedTopicID : nil
+        let trimmedTopicName = defaultTopicName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultTopicName = (trimmedTopicName?.isEmpty == false) ? trimmedTopicName : nil
+    }
+
+    /// 向后兼容解码：旧版配置缺少 `mode` 时默认回退 `.clipboardHandoff`，避免未登录状态下破坏既有配置。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.mode = try container.decodeIfPresent(Mode.self, forKey: .mode) ?? .clipboardHandoff
+        self.autoOpenBrowser = try container.decodeIfPresent(Bool.self, forKey: .autoOpenBrowser) ?? true
+        self.imageClipboardStrategy = try container.decodeIfPresent(
+            ImageClipboardStrategy.self,
+            forKey: .imageClipboardStrategy
+        ) ?? .preferText
+
+        let rawAccessKey = try container.decodeIfPresent(String.self, forKey: .accessTokenKeychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.accessTokenKeychainKey = (rawAccessKey?.isEmpty == false)
+            ? rawAccessKey!
+            : Self.defaultAccessTokenKeychainKey
+
+        let rawRefreshKey = try container.decodeIfPresent(String.self, forKey: .refreshTokenKeychainKey)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.refreshTokenKeychainKey = (rawRefreshKey?.isEmpty == false)
+            ? rawRefreshKey!
+            : Self.defaultRefreshTokenKeychainKey
+
+        let rawTopicID = try container.decodeIfPresent(String.self, forKey: .defaultTopicID)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultTopicID = (rawTopicID?.isEmpty == false) ? rawTopicID : nil
+
+        let rawTopicName = try container.decodeIfPresent(String.self, forKey: .defaultTopicName)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.defaultTopicName = (rawTopicName?.isEmpty == false) ? rawTopicName : nil
     }
 }
 

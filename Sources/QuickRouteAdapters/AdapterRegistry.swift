@@ -24,6 +24,9 @@ public struct AdapterDependencies: Sendable {
     /// X OAuth 2.0 并发 `401` Token 刷新防重入协调器。
     public let xTokenRefreshCoordinator: XTokenRefreshCoordinator
 
+    /// 即刻网页会话并发 `401` Token 刷新防重入协调器。
+    public let jikeTokenRefreshCoordinator: JikeTokenRefreshCoordinator
+
     /// 创建一个适配器依赖注入容器。
     public init(
         keychain: any KeychainStoring,
@@ -32,7 +35,8 @@ public struct AdapterDependencies: Sendable {
         workspace: any WorkspaceOpening,
         dateProvider: any DateProviding = SystemDateProvider(),
         mediaHost: any MediaHosting = NoopMediaHost(),
-        xTokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator()
+        xTokenRefreshCoordinator: XTokenRefreshCoordinator = XTokenRefreshCoordinator(),
+        jikeTokenRefreshCoordinator: JikeTokenRefreshCoordinator = JikeTokenRefreshCoordinator()
     ) {
         self.keychain = keychain
         self.httpTransport = httpTransport
@@ -41,6 +45,7 @@ public struct AdapterDependencies: Sendable {
         self.dateProvider = dateProvider
         self.mediaHost = mediaHost
         self.xTokenRefreshCoordinator = xTokenRefreshCoordinator
+        self.jikeTokenRefreshCoordinator = jikeTokenRefreshCoordinator
     }
 }
 
@@ -125,9 +130,12 @@ public struct AdapterRegistry: Sendable {
                 }
                 return JikeAdapter(
                     config: config,
+                    keychain: dependencies.keychain,
+                    httpTransport: dependencies.httpTransport,
                     clipboard: dependencies.clipboard,
                     workspace: dependencies.workspace,
-                    dateProvider: dependencies.dateProvider
+                    dateProvider: dependencies.dateProvider,
+                    tokenRefreshCoordinator: dependencies.jikeTokenRefreshCoordinator
                 )
             },
             .customWebhook: { config, dependencies in

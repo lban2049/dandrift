@@ -28,6 +28,71 @@ public struct AttachmentImage: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// 即刻可发布圈子选项模型。
+public struct JikeTopicOption: Identifiable, Codable, Equatable, Hashable, Sendable {
+    /// 圈子唯一标识。
+    public let id: String
+
+    /// 圈子名称（即刻接口字段 `content`）。
+    public let content: String
+
+    /// 推荐标签（如 `RECOMMEND`，可选）。
+    public let label: String?
+
+    /// 订阅人数描述（如 `1.2w 关注`，可选）。
+    public let subscribersDescription: String?
+
+    /// 是否允许普通用户发帖到该圈子。
+    public let enableForUserPost: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case content
+        case label
+        case subscribersDescription
+        case enableForUserPost
+    }
+
+    /// 创建一个即刻圈子选项。
+    public init(
+        id: String,
+        content: String,
+        label: String? = nil,
+        subscribersDescription: String? = nil,
+        enableForUserPost: Bool = true
+    ) {
+        self.id = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.content = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.label = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+        let trimmedSubscribers = subscribersDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.subscribersDescription = (trimmedSubscribers?.isEmpty == false) ? trimmedSubscribers : nil
+        self.enableForUserPost = enableForUserPost
+    }
+
+    /// 向后兼容解码（缺少 `enableForUserPost` 时默认 `true`）。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let rawID = try container.decode(String.self, forKey: .id)
+        let rawContent = try container.decode(String.self, forKey: .content)
+        let rawLabel = try container.decodeIfPresent(String.self, forKey: .label)
+        let rawSubscribers = try container.decodeIfPresent(String.self, forKey: .subscribersDescription)
+        let rawEnabled = try container.decodeIfPresent(Bool.self, forKey: .enableForUserPost) ?? true
+        self.init(
+            id: rawID,
+            content: rawContent,
+            label: rawLabel,
+            subscribersDescription: rawSubscribers,
+            enableForUserPost: rawEnabled
+        )
+    }
+
+    /// 用于 UI 展示的圈子名称（名称为空时回退 `id`）。
+    public var displayName: String {
+        content.isEmpty ? id : content
+    }
+}
+
 /// 统一捕捉输入载荷模型，封装正文文本、图片附件及标签提取逻辑。
 public struct CapturePayload: Identifiable, Codable, Equatable, Sendable {
     /// 载荷唯一标识。
@@ -39,20 +104,46 @@ public struct CapturePayload: Identifiable, Codable, Equatable, Sendable {
     /// 附加的本地图片列表。
     public var images: [AttachmentImage]
 
+    /// 可选的即刻直发目标圈子 ID（失败进入 `RetryQueueStore` 时保留原选圈子）。
+    public var jikeTopicID: String?
+
     /// 载荷创建时间。
     public let createdAt: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case text
+        case images
+        case jikeTopicID
+        case createdAt
+    }
 
     /// 创建一个捕捉载荷实例。
     public init(
         id: UUID = UUID(),
         text: String = "",
         images: [AttachmentImage] = [],
+        jikeTopicID: String? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
         self.text = text
         self.images = images
+        let trimmedTopic = jikeTopicID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.jikeTopicID = (trimmedTopic?.isEmpty == false) ? trimmedTopic : nil
         self.createdAt = createdAt
+    }
+
+    /// 向后兼容解码：旧版载荷 JSON 缺少 `jikeTopicID` 时默认 `nil`。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.text = try container.decode(String.self, forKey: .text)
+        self.images = try container.decodeIfPresent([AttachmentImage].self, forKey: .images) ?? []
+        let rawTopic = try container.decodeIfPresent(String.self, forKey: .jikeTopicID)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        self.jikeTopicID = (rawTopic?.isEmpty == false) ? rawTopic : nil
+        self.createdAt = try container.decode(Date.self, forKey: .createdAt)
     }
 
     /// 只要去空白文本非空或存在附件图片，即视为可提交载荷。

@@ -42,6 +42,39 @@ struct CapturePanelView: View {
     }
 
     var body: some View {
+        panelMainContent
+            .onDisappear {
+                dragSession = nil
+            }
+            .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
+                handleDrop(providers: providers)
+            }
+            .sheet(item: $controller.lightboxImage) { image in
+                let displayURL = controller.resolvedDisplayURL(for: image)
+                let displayImage = AttachmentImage(
+                    id: image.id,
+                    localURL: displayURL,
+                    mimeType: image.mimeType,
+                    createdAt: image.createdAt
+                )
+                ImageLightboxSheet(
+                    image: displayImage,
+                    onCopyImage: { controller.copyImageToClipboard($0) },
+                    onDeleteImage: { controller.removeImage(id: $0.id) },
+                    onClose: { controller.lightboxImage = nil }
+                )
+            }
+            .modifier(
+                CapturePanelSizeSyncModifier(
+                    controller: controller,
+                    state: state,
+                    resolvedEditorHeight: resolvedEditorHeight,
+                    onClearDragSession: { dragSession = nil }
+                )
+            )
+    }
+
+    private var panelMainContent: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerBar
 
@@ -89,61 +122,6 @@ struct CapturePanelView: View {
             if isDropTargeted {
                 dropTargetedOverlay
             }
-        }
-        .onDisappear {
-            dragSession = nil
-        }
-        .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
-            handleDrop(providers: providers)
-        }
-        .sheet(item: $controller.lightboxImage) { image in
-            let displayURL = controller.resolvedDisplayURL(for: image)
-            let displayImage = AttachmentImage(
-                id: image.id,
-                localURL: displayURL,
-                mimeType: image.mimeType,
-                createdAt: image.createdAt
-            )
-            ImageLightboxSheet(
-                image: displayImage,
-                onCopyImage: { controller.copyImageToClipboard($0) },
-                onDeleteImage: { controller.removeImage(id: $0.id) },
-                onClose: { controller.lightboxImage = nil }
-            )
-        }
-        .onChange(of: resolvedEditorHeight) { _, _ in
-            controller.syncPanelSize()
-        }
-        .onChange(of: state.images.count) { _, _ in
-            if let activeID = dragSession?.imageID,
-               !state.images.contains(where: { $0.id == activeID }) {
-                dragSession = nil
-            }
-            controller.syncPanelSize()
-        }
-        .onChange(of: state.phase) { _, newPhase in
-            if newPhase == .submitting {
-                dragSession = nil
-            }
-            controller.syncPanelSize()
-        }
-        .onChange(of: state.pendingDiscardConfirmation) { _, _ in
-            controller.syncPanelSize()
-        }
-        .onChange(of: controller.permissionGuidanceMessage) { _, _ in
-            controller.syncPanelSize()
-        }
-        .onChange(of: controller.transientToastMessage) { _, _ in
-            controller.syncPanelSize()
-        }
-        .onChange(of: state.selectedDestinationIDs) { _, _ in
-            controller.syncPanelSize()
-        }
-        .onChange(of: state.enabledDestinations) { _, _ in
-            controller.syncPanelSize()
-        }
-        .onChange(of: state.isMediaHostConfigured) { _, _ in
-            controller.syncPanelSize()
         }
     }
 
@@ -617,8 +595,12 @@ struct CapturePanelView: View {
                 }
             }
 
-            if state.isXSelected || !state.imageDegradedDestinationNames.isEmpty || isJikeSelected {
+            if state.isXSelected || !state.imageDegradedDestinationNames.isEmpty || state.isDirectJikeSelected || selectedJikeClipboardHint != nil || selectedXWebIntentSemanticHint != nil {
                 VStack(alignment: .leading, spacing: 5) {
+                    if state.isDirectJikeSelected {
+                        jikeTopicSelectorStrip
+                    }
+
                     if state.isXSelected {
                         xCounterHintRow
                     }
@@ -633,12 +615,52 @@ struct CapturePanelView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    if let jikeHint = selectedJikeSemanticHint {
+                    if let jikeHint = selectedJikeClipboardHint {
                         Label(jikeHint, systemImage: "arrow.up.right.square")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
                 }
+            }
+        }
+    }
+
+    private var jikeTopicSelectorStrip: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 3) {
+                Image(systemName: "number.circle")
+                    .font(.system(size: 10.5))
+                Text("圈子")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(.secondary)
+            .fixedSize()
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    JikeTopicChipButton(
+                        title: "不选圈子",
+                        isSelected: state.selectedJikeTopicID == nil,
+                        isDisabled: state.phase == .submitting,
+                        action: { controller.selectJikeTopic(id: nil) }
+                    )
+
+                    ForEach(state.displayedJikeTopics) { topic in
+                        JikeTopicChipButton(
+                            title: topic.displayName,
+                            isSelected: state.selectedJikeTopicID == topic.id,
+                            isDisabled: state.phase == .submitting,
+                            action: { controller.selectJikeTopic(id: topic.id) }
+                        )
+                    }
+                }
+                .padding(.vertical, 1)
+            }
+
+            if state.isLoadingJikeTopics {
+                ProgressView()
+                    .controlSize(.mini)
+                    .fixedSize()
             }
         }
     }
@@ -867,10 +889,6 @@ struct CapturePanelView: View {
         }
     }
 
-    private var isJikeSelected: Bool {
-        selectedJikeSettings != nil
-    }
-
     private var selectedJikeSettings: JikeDestinationSettings? {
         for dest in state.enabledDestinations where dest.kind == .jike && state.isDestinationSelected(dest.id) {
             if case let .jike(jikeSettings) = dest.settings {
@@ -880,8 +898,9 @@ struct CapturePanelView: View {
         return nil
     }
 
-    private var selectedJikeSemanticHint: String? {
-        guard let jikeSettings = selectedJikeSettings else {
+    private var selectedJikeClipboardHint: String? {
+        guard let jikeSettings = selectedJikeSettings,
+              jikeSettings.mode == .clipboardHandoff else {
             return nil
         }
         if jikeSettings.autoOpenBrowser {
@@ -976,7 +995,8 @@ private struct DestinationChipButton: View {
                     .font(.system(size: 12, weight: isSelected || isSucceeded ? .semibold : .regular))
                     .lineLimit(1)
 
-                if destination.kind == .jike {
+                if case let .jike(jikeSettings) = destination.settings,
+                   jikeSettings.mode == .clipboardHandoff {
                     Image(systemName: "arrow.up.right.square")
                         .font(.system(size: 10, weight: .medium))
                         .opacity(0.82)
@@ -1037,6 +1057,99 @@ private struct DestinationChipButton: View {
             return Color(nsColor: .labelColor)
         }
         return Color.primary.opacity(isHovered && !isLocked ? 0.12 : 0.06)
+    }
+}
+
+private struct CapturePanelSizeSyncModifier: ViewModifier {
+    @Bindable var controller: AppController
+    let state: CapturePanelState
+    let resolvedEditorHeight: CGFloat
+    let onClearDragSession: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: resolvedEditorHeight) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.images.count) { _, _ in
+                onClearDragSession()
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.phase) { _, newPhase in
+                if newPhase == .submitting {
+                    onClearDragSession()
+                }
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.pendingDiscardConfirmation) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: controller.permissionGuidanceMessage) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: controller.transientToastMessage) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.selectedDestinationIDs) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.enabledDestinations) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.isMediaHostConfigured) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.text) { _, _ in
+                controller.handleCaptureTextChangedForJikeTopics()
+            }
+            .onChange(of: state.isDirectJikeSelected) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.jikeSuggestedTopics) { _, _ in
+                controller.syncPanelSize()
+            }
+            .onChange(of: state.isLoadingJikeTopics) { _, _ in
+                controller.syncPanelSize()
+            }
+    }
+}
+
+private struct JikeTopicChipButton: View {
+    let title: String
+    let isSelected: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    Capsule().fill(
+                        isSelected
+                            ? Color.accentColor.opacity(0.18)
+                            : Color.primary.opacity(isHovered && !isDisabled ? 0.09 : 0.045)
+                    )
+                )
+                .foregroundStyle(isSelected ? Color.accentColor : Color.primary.opacity(0.84))
+                .overlay(
+                    Capsule().strokeBorder(
+                        isSelected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.08),
+                        lineWidth: 0.75
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .focusable(false)
+        .onHover { hovering in
+            isHovered = hovering
+        }
     }
 }
 

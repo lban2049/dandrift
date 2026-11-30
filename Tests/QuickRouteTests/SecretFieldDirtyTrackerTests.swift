@@ -196,4 +196,44 @@ struct SecretFieldDirtyTrackerTests {
         #expect(mediaState.secretAccessKey.loadState == .unloaded)
         #expect(!mediaState.hasUnsavedSecretEdits(accessKeyID: "new-ak", secretAccessKey: ""))
     }
+
+    @Test("TC-JIKE-11: OnDemandJikeCredentialState tracks session status, protects failed reads, and syncs QR login/clear")
+    func onDemandJikeCredentialStateLifecycle() {
+        var jikeState = OnDemandJikeCredentialState()
+        #expect(jikeState.hasSessionCredentials == nil)
+        #expect(!jikeState.hasUnsavedManualTokenEdits(accessToken: "", refreshToken: ""))
+        #expect(!jikeState.shouldPersistAccessToken(currentValue: ""))
+        #expect(!jikeState.shouldPersistRefreshToken(currentValue: ""))
+
+        // Cache miss keeps state unloaded
+        #expect(jikeState.applyAccessTokenCacheLookup(.notCached) == nil)
+        #expect(jikeState.hasSessionCredentials == nil)
+
+        // Authorization failure protects existing Keychain tokens
+        #expect(jikeState.applyAccessTokenLoadResult(.failed(.unexpectedStatus(errSecUserCanceled))) == nil)
+        #expect(jikeState.hasSessionCredentials == nil)
+        #expect(!jikeState.shouldPersistAccessToken(currentValue: ""))
+
+        // Typing manual draft while unloaded/failed marks dirty; clearing reverts clean
+        #expect(jikeState.hasUnsavedManualTokenEdits(accessToken: "example-access-token", refreshToken: ""))
+        #expect(jikeState.shouldPersistAccessToken(currentValue: "example-access-token"))
+        #expect(!jikeState.hasUnsavedManualTokenEdits(accessToken: "  ", refreshToken: ""))
+        #expect(!jikeState.shouldPersistAccessToken(currentValue: ""))
+
+        // QR login updates both access and refresh token baselines cleanly
+        jikeState.markSessionAuthorized(
+            accessToken: "example-access-token",
+            refreshToken: "example-refresh-token"
+        )
+        #expect(jikeState.hasSessionCredentials == true)
+        #expect(!jikeState.hasUnsavedManualTokenEdits(
+            accessToken: "example-access-token",
+            refreshToken: "example-refresh-token"
+        ))
+
+        // Clearing session sets both baselines to empty
+        jikeState.markSessionCleared()
+        #expect(jikeState.hasSessionCredentials == false)
+        #expect(!jikeState.hasUnsavedManualTokenEdits(accessToken: "", refreshToken: ""))
+    }
 }

@@ -369,3 +369,82 @@ public struct OnDemandMediaHostingCredentialState: Equatable, Sendable {
         }
     }
 }
+
+/// 即刻设置页按需加载会话凭据（Access Token / Refresh Token）状态机。
+public struct OnDemandJikeCredentialState: Equatable, Sendable {
+    public var accessToken: OnDemandSecretFieldState
+    public var refreshToken: OnDemandSecretFieldState
+
+    /// 创建默认未加载的即刻凭据状态机。
+    public init(
+        accessToken: OnDemandSecretFieldState = OnDemandSecretFieldState(),
+        refreshToken: OnDemandSecretFieldState = OnDemandSecretFieldState()
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+    }
+
+    /// 当前会话登录已知状态（未检查或读取失败时返回 `nil`）。
+    public var hasSessionCredentials: Bool? {
+        switch accessToken.loadState {
+        case let .loaded(baseline):
+            return !baseline.isEmpty
+        case .unloaded, .loadFailed:
+            return nil
+        }
+    }
+
+    /// 使用纯内存缓存更新 Access Token 状态，绝不触发系统读取。
+    @discardableResult
+    public mutating func applyAccessTokenCacheLookup(_ lookup: KeychainCacheLookup) -> String? {
+        accessToken.applyCacheLookup(lookup)
+    }
+
+    /// 使用纯内存缓存更新 Refresh Token 状态，绝不触发系统读取。
+    @discardableResult
+    public mutating func applyRefreshTokenCacheLookup(_ lookup: KeychainCacheLookup) -> String? {
+        refreshToken.applyCacheLookup(lookup)
+    }
+
+    /// 应用按需读取 Access Token 的结果。
+    @discardableResult
+    public mutating func applyAccessTokenLoadResult(_ result: KeychainReadResult) -> String? {
+        accessToken.applyLoadResult(result)
+    }
+
+    /// 应用按需读取 Refresh Token 的结果。
+    @discardableResult
+    public mutating func applyRefreshTokenLoadResult(_ result: KeychainReadResult) -> String? {
+        refreshToken.applyLoadResult(result)
+    }
+
+    /// 标记扫码登录或手动保存成功，同步推进双 Token 基线。
+    public mutating func markSessionAuthorized(accessToken: String, refreshToken: String? = nil) {
+        self.accessToken.markSaved(accessToken)
+        if let refreshToken {
+            self.refreshToken.markSaved(refreshToken)
+        }
+    }
+
+    /// 标记已清除即刻登录态，双 Token 基线重置为空。
+    public mutating func markSessionCleared() {
+        accessToken.markSaved("")
+        refreshToken.markSaved("")
+    }
+
+    /// 手动输入区是否存在未保存凭据修改。
+    public func hasUnsavedManualTokenEdits(accessToken currentAccess: String, refreshToken currentRefresh: String) -> Bool {
+        accessToken.isDirty(currentValue: currentAccess)
+            || refreshToken.isDirty(currentValue: currentRefresh)
+    }
+
+    /// 判断是否允许向 Keychain 写回 Access Token。
+    public func shouldPersistAccessToken(currentValue: String) -> Bool {
+        accessToken.shouldPersist(currentValue: currentValue)
+    }
+
+    /// 判断是否允许向 Keychain 写回 Refresh Token。
+    public func shouldPersistRefreshToken(currentValue: String) -> Bool {
+        refreshToken.shouldPersist(currentValue: currentValue)
+    }
+}
