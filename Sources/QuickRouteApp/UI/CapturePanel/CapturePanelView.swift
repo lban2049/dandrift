@@ -714,7 +714,7 @@ struct CapturePanelView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.orange)
 
-            Text("未配置图床，发布至 \(destinations.joined(separator: "、")) 时将降级仅发送文字（不含图片），可在设置 → 图床与媒体中配置 R2 图床")
+            Text("未配置 R2 图床，发往 \(destinations.joined(separator: "、")) 将仅发文字")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

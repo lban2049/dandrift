@@ -1673,11 +1673,11 @@ struct XDestinationEditor: View {
     private var typefullyPublishModeSubtitle: String {
         switch settings.typefullyPublishMode {
         case .now:
-            return "请求参数 publish_at = \"now\"，提交后立即发推"
+            return "提交后立即发布到 X"
         case .nextFreeSlot:
-            return "请求参数 publish_at = \"next-free-slot\"，排入队列"
+            return "加入 Typefully 发布队列"
         case .draft:
-            return "省略 publish_at，仅保存至 Typefully 草稿箱"
+            return "仅保存到 Typefully 草稿箱"
         }
     }
 
@@ -1855,11 +1855,11 @@ struct XDestinationEditor: View {
     private var bufferPublishModeSubtitle: String {
         switch settings.bufferPublishMode {
         case .shareNow:
-            return "对应 GraphQL ShareMode: shareNow"
+            return "提交后立即发布"
         case .addToQueue:
-            return "对应 GraphQL ShareMode: addToQueue"
+            return "加入 Buffer 发布队列"
         case .shareNext:
-            return "对应 GraphQL ShareMode: shareNext"
+            return "排到队列下一条优先发布"
         }
     }
 
@@ -2618,69 +2618,73 @@ struct JikeDestinationEditor: View {
             VStack(alignment: .leading, spacing: 8) {
                 DisclosureGroup("手动填入 Token（高级）", isExpanded: $isManualTokenExpanded) {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Access Token")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                Group {
-                                    if showManualAccessToken {
-                                        TextField(accessTokenPlaceholder, text: $manualAccessToken)
-                                    } else {
-                                        SecureField(accessTokenPlaceholder, text: $manualAccessToken)
-                                    }
-                                }
-                                .dandriftTextField(monospaced: true)
-                            }
+                        HStack(alignment: .center, spacing: 10) {
+                            Text("Access Token")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 92, alignment: .leading)
 
-                            VStack(spacing: 4) {
+                            Group {
+                                if showManualAccessToken {
+                                    TextField(accessTokenPlaceholder, text: $manualAccessToken)
+                                } else {
+                                    SecureField(accessTokenPlaceholder, text: $manualAccessToken)
+                                }
+                            }
+                            .dandriftTextField(monospaced: true)
+
+                            HStack(spacing: 6) {
                                 if !credentialState.accessToken.loadState.isLoaded {
                                     Button(credentialState.accessToken.loadState.isLoadFailed ? "重试" : "读取") {
                                         _ = loadAccessTokenOnDemand()
                                     }
                                     .buttonStyle(.bordered)
-                                    .controlSize(.mini)
+                                    .controlSize(.small)
                                 }
                                 Button {
                                     toggleShowAccessToken()
                                 } label: {
                                     Image(systemName: showManualAccessToken ? "eye.slash" : "eye")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 12))
+                                        .frame(width: 24, height: 20)
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .controlSize(.small)
                             }
                         }
 
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Refresh Token")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                Group {
-                                    if showManualRefreshToken {
-                                        TextField(refreshTokenPlaceholder, text: $manualRefreshToken)
-                                    } else {
-                                        SecureField(refreshTokenPlaceholder, text: $manualRefreshToken)
-                                    }
-                                }
-                                .dandriftTextField(monospaced: true)
-                            }
+                        HStack(alignment: .center, spacing: 10) {
+                            Text("Refresh Token")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 92, alignment: .leading)
 
-                            VStack(spacing: 4) {
+                            Group {
+                                if showManualRefreshToken {
+                                    TextField(refreshTokenPlaceholder, text: $manualRefreshToken)
+                                } else {
+                                    SecureField(refreshTokenPlaceholder, text: $manualRefreshToken)
+                                }
+                            }
+                            .dandriftTextField(monospaced: true)
+
+                            HStack(spacing: 6) {
                                 if !credentialState.refreshToken.loadState.isLoaded {
                                     Button(credentialState.refreshToken.loadState.isLoadFailed ? "重试" : "读取") {
                                         _ = loadRefreshTokenOnDemand()
                                     }
                                     .buttonStyle(.bordered)
-                                    .controlSize(.mini)
+                                    .controlSize(.small)
                                 }
                                 Button {
                                     toggleShowRefreshToken()
                                 } label: {
                                     Image(systemName: showManualRefreshToken ? "eye.slash" : "eye")
-                                        .font(.system(size: 11))
+                                        .font(.system(size: 12))
+                                        .frame(width: 24, height: 20)
                                 }
                                 .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .controlSize(.small)
                             }
                         }
 

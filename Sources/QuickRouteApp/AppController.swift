@@ -1300,7 +1300,7 @@ final class AppController {
         window.title = "待重试与最近回执"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
-        window.level = .floating
+        window.level = .normal
         window.center()
         self.queueWindow = window
         return window
@@ -1322,7 +1322,7 @@ final class AppController {
         window.title = "欢迎使用 \(environment.displayName)"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
-        window.level = .floating
+        window.level = .normal
         window.center()
         self.onboardingWindow = window
         return window

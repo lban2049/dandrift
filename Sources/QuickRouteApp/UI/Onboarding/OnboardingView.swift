@@ -261,7 +261,7 @@ struct OnboardingView: View {
                         .font(.system(size: 13))
                         .foregroundStyle(.primary)
                         .padding(.top, 1)
-                    Text("后续可在菜单栏或捕捉面板按 Cmd+, 打开设置，继续追加 flomo Webhook、X（OAuth 2.0 BYOK 或网页 Intent）、即刻半自动或自定义 HTTP 接口。")
+                    Text("后续可按 Cmd+, 打开设置，继续配置 flomo、X（Typefully / Buffer / OAuth 2.0 / Intent）、即刻（扫码直发 / 剪贴板）、Cloudflare R2 图床或自定义 HTTP 接口。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

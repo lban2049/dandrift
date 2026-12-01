@@ -581,7 +581,7 @@ struct SettingsView: View {
                                 }
                             }
 
-                            Text("v\(QuickRouteCoreInfo.version) · 一念吹起，多处落根")
+                            Text("v\(QuickRouteCoreInfo.version) · MIT 开源 · 一念吹起，多处落根")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(.secondary)
                         }

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **UI 简洁化与全量文档对齐（开源发布准备）**：
+  - `CapturePanelView`：精简未配置图床降级提醒文案为单行紧凑提示（`未配置 R2 图床，发往 ... 将仅发文字`）；
+  - `XDestinationEditor`（Typefully / Buffer）移除设置项副标题中的底层 API 参数名，改为自然直观的中文说明；
+  - `JikeDestinationEditor` 将高级折叠区「手动填入 Token」输入行对齐为统一的横向表单控件，保持与其余出口一致的视觉秩序；
+  - `OnboardingView` 更新第 3 步引导文案以完整覆盖 X 多模式、即刻扫码直发与 R2 图床，并将 `OnboardingWindow` / `QueueWindow` 窗口层级设为 `.normal`，避免遮挡系统设置或外部链接浏览器窗口；
+  - `SettingsView` 在「权限与关于」卡片补充 `MIT 开源` 标识；
+  - 同步更新 `README.md`（新增品牌图标展示、环境要求、最新功能与路线图状态）、`CONTRIBUTING.md`、`SECURITY.md`、`AGENTS.md` 及 `docs/02`–`04` 规格与工程目录清单。
+
 ### Added
 - 升级即刻（Jike）出口为「网页会话扫码直发（默认）+ 半自动剪贴板（兜底）」双模式，支持无打断直发与选圈子：
   - **`QuickRouteCore` 模型与状态机**：
