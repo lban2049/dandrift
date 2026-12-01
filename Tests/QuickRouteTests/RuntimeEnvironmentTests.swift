@@ -148,4 +148,26 @@ struct RuntimeEnvironmentTests {
         #expect(installScript.contains("QuickRoute-Dev.app"))
         #expect(installScript.contains("\"${LSREGISTER}\" -f \"${DEST_APP}\""))
     }
+
+    @Test("TC-ENV-03: DMG packaging script stages isolated release build and writes dmg + sha256 without touching Applications")
+    func dmgPackagingScriptStagesIsolatedReleaseBuild() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+
+        let dmgScript = try String(
+            contentsOf: repoRoot.appendingPathComponent("scripts/package-dmg.sh"),
+            encoding: .utf8
+        )
+
+        #expect(dmgScript.contains("mktemp -d"))
+        #expect(dmgScript.contains("APP_ENV=release"))
+        #expect(dmgScript.contains("BUILD_CONFIG=release"))
+        #expect(dmgScript.contains("SKIP_LSREGISTER=1"))
+        #expect(dmgScript.contains("OUTPUT_DIR="))
+        #expect(dmgScript.contains("ln -s /Applications"))
+        #expect(dmgScript.contains("hdiutil create"))
+        #expect(dmgScript.contains("shasum -a 256"))
+    }
 }
