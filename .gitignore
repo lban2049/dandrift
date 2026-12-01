@@ -8,6 +8,7 @@ Icon
 .build/
 .swiftpm/
 build/
+dist/
 DerivedData/
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/xcuserdata/

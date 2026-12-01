@@ -1,0 +1,23 @@
+name: Feature Request / 功能建议
+description: 提出新出口适配器、交互优化或开源协作建议
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        本项目定位为「只做入口与路由器，不做自有云存储」的 macOS 原生捕捉工具。欢迎提出契合该边界的建议！
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      placeholder: 你在什么场景下遇到不便？希望解决什么问题？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案与边界
+      placeholder: 期望的交互方式、配置项或目标平台接口说明...
+    validations:
+      required: true

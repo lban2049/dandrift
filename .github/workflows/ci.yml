@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  test-and-build:
+    name: Build & Test (macOS)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Run architectural boundary check, zero-warning build, and unit tests
+        run: ./scripts/run-tests.sh
+
+      - name: Verify dev app bundle packaging
+        run: ./scripts/build-app.sh

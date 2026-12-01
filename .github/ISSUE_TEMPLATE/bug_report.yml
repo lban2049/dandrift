@@ -1,0 +1,39 @@
+name: Bug Report / 缺陷反馈
+description: 报告 Dandrift 使用过程中的异常、崩溃或兼容问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！请尽量提供复现步骤与脱敏后的上下文（**切勿贴入真实 API Key、Token 或个人隐私截图**）。
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境 (macOS 版本与 Dandrift 版本)
+      placeholder: 例如：macOS 15.3 (Apple Silicon) · Dandrift v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: destination
+    attributes:
+      label: 涉及模块 / 出口
+      options:
+        - 主悬浮窗 / 菜单栏 / 快捷键
+        - 截图捕捉 / 剪贴板
+        - 本地 Markdown / Obsidian
+        - flomo
+        - X (Typefully / Buffer / OAuth / Intent)
+        - 即刻 (扫码直发 / 剪贴板兜底)
+        - 自定义 HTTP / Webhook
+        - Cloudflare R2 图床
+        - 开机自启动 / 设置 / 权限
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 请描述实际行为、期望行为以及复现步骤...
+    validations:
+      required: true
