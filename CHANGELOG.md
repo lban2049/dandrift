@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-01
+
+### Added
+- 新增开源工程化发布与社区协作基础设施：
+  - 新增 `scripts/package-dmg.sh`（独立暂存目录构建 Release 版并生成 `Dandrift-v<version>-macOS-<arch>.dmg` 与 `.sha256` 校验文件，覆盖 `TC-ENV-03` 隔离测试）；
+  - 新增 GitHub Actions CI（`.github/workflows/ci.yml`）与 Tag 自动发布工作流（`.github/workflows/release.yml`）、GitHub Issue 表单模板（`.github/ISSUE_TEMPLATE/`）；
+  - 新增 `scripts/generate-social-preview.swift`（产出 `branding/social-preview.png`）、UI 预览图（`docs/assets/preview-capture-panel.png`、`docs/assets/preview-workspace.png`）与英文版 `README.en.md`。
+
 ### Changed
 - **UI 简洁化与全量文档对齐（开源发布准备）**：
   - `CapturePanelView`：精简未配置图床降级提醒文案为单行紧凑提示（`未配置 R2 图床，发往 ... 将仅发文字`）；

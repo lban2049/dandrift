@@ -10,7 +10,15 @@
 </p>
 
 <p align="center">
-  macOS 14.0+ · Swift 5.10+ · SwiftUI & AppKit 原生构建 · 无自有云存储 · MIT 开源
+  <a href="https://github.com/lban2049/dandrift/actions/workflows/ci.yml"><img src="https://github.com/lban2049/dandrift/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/lban2049/dandrift/releases"><img src="https://img.shields.io/github/v/release/lban2049/dandrift?color=0A84FF" alt="Release" /></a>
+  <img src="https://img.shields.io/badge/macOS-14.0%2B-black?logo=apple" alt="macOS 14.0+" />
+  <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?logo=swift&logoColor=white" alt="Swift 5.10+" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" /></a>
+</p>
+
+<p align="center">
+  <strong>简体中文</strong> | <a href="README.en.md">English</a>
 </p>
 
 ---
@@ -19,7 +27,15 @@
 
 **不做云存储，只做路由器 · 零账号锁定 · 原生极速 · 插件化出口**
 
-> **当前状态**：首批全部 5 类出口（本地 Markdown / Obsidian、flomo、X、即刻、自定义 HTTP / Webhook）、Cloudflare R2 图床、原生开机自启动与完整 `P1`–`P6` 原生界面均已落地并通过日常自用验收，现处于 **M5 开源发布与分发筹备阶段**。本项目严格遵循 **Doc-First & Test-First** 工程流程，详见 [AGENTS.md](AGENTS.md)。
+## 界面预览
+
+<p align="center">
+  <img src="docs/assets/preview-capture-panel.png" width="840" alt="Dandrift 悬浮捕捉面板" />
+</p>
+
+<p align="center">
+  <img src="docs/assets/preview-workspace.png" width="840" alt="Dandrift 菜单栏卡片与设置窗口" />
+</p>
 
 ## 核心特性
 
@@ -42,16 +58,21 @@
 
 > **全局图床扩展**：内置原生 `R2MediaHost`（纯 `Foundation` + `CryptoKit` 手写 AWS SigV4 `PUT`，零额外第三方依赖），支持 Cloudflare R2 为 flomo、X (Buffer) 与自定义接口提供统一传图。
 
-## 快速开始（从源码构建）
+## 安装与使用
 
-### 环境要求
+### 方式一：下载 GitHub Release `.dmg`（推荐）
 
-- macOS 14.0 (Sonoma) 及以上
-- Xcode 15.4+ 或 Apple Command Line Tools（Swift 5.10+）
+前往 [Releases](https://github.com/lban2049/dandrift/releases) 下载最新 `Dandrift-v*-macOS-arm64.dmg`（或对应架构包），将 `Dandrift.app` 拖入「应用程序」文件夹。
 
-### 构建、测试与安装
+> **首次打开说明**：开源构建包当前采用本地/临时签名，尚未经过 Apple Developer ID 公证（Notarization）。若 macOS 提示“无法打开”或“已损坏”，可在拖入 `/Applications` 后执行以下命令移除隔离属性后打开，或直接从源码本地构建：
+> ```bash
+> xattr -cr /Applications/Dandrift.app
+> open /Applications/Dandrift.app
+> ```
 
-本项目严格隔离**开发环境（Dev）**与**发布环境（Release）**，开发测试不会污染日常稳定版数据与 Keychain 凭据：
+### 方式二：从源码构建、测试与打包
+
+要求 **macOS 14.0 (Sonoma)+** 与 **Xcode 15.4+ / Swift 5.10+**。本项目严格隔离**开发环境（Dev）**与**发布环境（Release）**，开发测试不会污染日常稳定版数据与 Keychain 凭据：
 
 ```bash
 # 1. 克隆仓库
@@ -65,13 +86,14 @@ cd dandrift
 ./scripts/build-app.sh
 open ./build/Dandrift-Dev.app
 
-# 4. 确认无误后，构建 Release 稳定版并安装到 /Applications/Dandrift.app
+# 4. 安装 Release 稳定版到 /Applications/Dandrift.app（或打包分发 DMG 到 dist/）
 ./scripts/install-app.sh --launch
+./scripts/package-dmg.sh
 ```
 
 ## 设计与规格文档
 
-本项目文档与代码实现保持双向同步，所有核心设计均沉淀于 `docs/` 目录：
+本项目严格遵循 **Doc-First & Test-First** 工程流程，所有核心设计均沉淀于 `docs/` 目录并与代码双向同步：
 
 - [01 - 用户故事与产品需求](docs/01-用户故事与产品需求.md)：用户角色、核心用户故事（`US-01`–`US-11`）与验收标准、MVP 范围边界。
 - [02 - UI 风格与页面清单](docs/02-UI风格与页面清单.md)：macOS 原生设计系统、6 个核心页面（`P1`–`P6`）清单与布局结构。
@@ -87,7 +109,7 @@ open ./build/Dandrift-Dev.app
 | M2 | Mac 原生工程骨架、双全局热键、`NSPanel` 悬浮窗与 `screencapture` 集成 | `done` |
 | M3 | 核心路由协议、Keychain 单 Vault 凭据管理、重试队列与 Markdown / flomo / 自定义接口 | `done` |
 | M4 | X（Typefully / Buffer / OAuth 2.0 / Intent + 自动拆 Thread）、即刻（扫码直发 + 选圈子 + 兜底）、Cloudflare R2 图床、开机自启动与全量 `P1`–`P6` 原生 UI | `done` |
-| M5 | 日常 Dogfooding 验收、GitHub 开源首版发布与签名分发（`.dmg` / Homebrew Cask） | `in progress` |
+| M5 | GitHub 开源首版发布（CI + `.dmg` 自动构建）；Apple Developer ID 公证与 Homebrew Cask 持续推进 | `in progress` |
 
 ### 明确边界（Non-goals）
 
