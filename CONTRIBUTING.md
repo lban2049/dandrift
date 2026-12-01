@@ -1,6 +1,6 @@
-# Contributing to QuickRoute
+# Contributing to Dandrift (QuickRoute)
 
-感谢你考虑为 QuickRoute 贡献代码、文档或新的目标出口适配器（`DestinationAdapter`）。
+感谢你考虑为 Dandrift（仓库代号 `quick-route`）贡献代码、文档或新的目标出口适配器（`DestinationAdapter`）。
 
 ## 贡献基本规则（Doc-First & Test-First）
 
