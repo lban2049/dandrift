@@ -213,4 +213,27 @@ struct ClipboardServiceTests {
         let dedupPNG = try #require(deduplicated.first)
         #expect(Self.isValidPNG(dedupPNG, expectedWidth: 10, expectedHeight: 6))
     }
+
+    @Test("TC-CAP-07: writeImageData(_:) writes raw PNG bytes to isolated pasteboard and rejects invalid bytes")
+    func writeImageDataRoundTripAndValidation() throws {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+
+        let (_, pngData, _) = try Self.makeBitmapImage(width: 8, height: 5)
+        let service = ClipboardService(pasteboardName: pasteboard.name)
+
+        try service.writeImageData(pngData)
+        let readBack = service.readImages()
+        #expect(readBack.count == 1)
+        let first = try #require(readBack.first)
+        #expect(Self.isValidPNG(first, expectedWidth: 8, expectedHeight: 5))
+        #expect(service.readText() == nil)
+
+        #expect(throws: AdapterError.self) {
+            try service.writeImageData(Data([0x00, 0x01, 0x02]))
+        }
+        #expect(throws: AdapterError.self) {
+            try service.writeImageData(Data())
+        }
+    }
 }

@@ -37,6 +37,8 @@ final class AppController {
     let tempMediaStore: TempMediaStore
     let httpTransport: URLSessionHTTPTransport
     let screenshotService: ScreenshotService
+    let screenFrameCapturer: any ScreenFrameCapturing
+    let screenshotExportService: ScreenshotExportService
     let clipboardService: ClipboardService
     let workspaceOpener: SystemWorkspaceOpener
     let permissionManager: PermissionManager
@@ -86,6 +88,8 @@ final class AppController {
     private var settingsWindow: NSWindow?
     private var queueWindow: NSWindow?
     private var onboardingWindow: NSWindow?
+    private let screenshotOverlayController = ScreenshotOverlayController()
+    private let screenshotFeedbackHUD = ScreenshotFeedbackHUD()
     private let xOAuthSessionController = XOAuthSessionController()
     private let jikeWebSessionLoginController = JikeWebSessionLoginController()
     private let xTokenRefreshCoordinator = XTokenRefreshCoordinator()
@@ -148,6 +152,11 @@ final class AppController {
         self.tempMediaStore = tempMediaStore
         self.httpTransport = httpTransport
         self.screenshotService = ScreenshotService(tempMediaStore: tempMediaStore)
+        self.screenFrameCapturer = ScreenCaptureKitFrameCapturer()
+        self.screenshotExportService = ScreenshotExportService(
+            tempMediaStore: tempMediaStore,
+            clipboardService: clipboardService
+        )
         self.clipboardService = clipboardService
         self.workspaceOpener = workspaceOpener
         self.permissionManager = PermissionManager()
@@ -1125,9 +1134,12 @@ final class AppController {
         }
 
         do {
-            let result = try await screenshotService.captureInteractive()
-            switch result {
-            case let .captured(image):
+            let outcome = try await screenshotOverlayController.startSession(
+                using: screenFrameCapturer,
+                exportService: screenshotExportService
+            )
+            switch outcome {
+            case let .sendToCapturePanel(image):
                 if case .allSucceeded = panelState.phase {
                     autoCloseTask?.cancel()
                     await panelState.confirmDiscard()
@@ -1143,17 +1155,41 @@ final class AppController {
                 permissionGuidanceMessage = nil
                 showAndFocusPanel(forceNewSession: false)
 
+            case let .copiedToClipboard(pixelSize):
+                permissionGuidanceMessage = nil
+                screenshotFeedbackHUD.show(
+                    message: "已复制到剪贴板 (\(pixelSize.displayText))",
+                    systemImage: "doc.on.doc.fill"
+                )
+
+            case let .savedToFile(url, pixelSize):
+                permissionGuidanceMessage = nil
+                screenshotFeedbackHUD.show(
+                    message: "已保存截图：\(url.lastPathComponent) (\(pixelSize.displayText))",
+                    systemImage: "checkmark.circle.fill"
+                )
+
             case .cancelled:
                 // 取消截图时不弹出空浮窗；仅在原面板已有草稿时恢复显示
                 if wasVisible && hadContent {
                     showAndFocusPanel(forceNewSession: false)
                 }
             }
+        } catch AdapterError.unauthorized {
+            permissionManager.refresh()
+            permissionGuidanceMessage = "未授予「屏幕录制」权限，无法定格截屏；仍可输入文字或 Cmd+V 贴图。"
+            let shouldBeginFresh = panelState.isClosed || !panelState.hasContent
+            showAndFocusPanel(forceNewSession: shouldBeginFresh)
         } catch {
             if wasVisible && hadContent {
                 showAndFocusPanel(forceNewSession: false)
+                showToast(error.localizedDescription)
+            } else {
+                screenshotFeedbackHUD.show(
+                    message: error.localizedDescription,
+                    systemImage: "exclamationmark.triangle.fill"
+                )
             }
-            showToast(error.localizedDescription)
         }
     }
 

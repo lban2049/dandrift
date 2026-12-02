@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 升级交互式截图流程为「全屏定格选区微调 + 底部多出口动作栏」（Xnip 风格增强第 1 阶段）：
+  - **`QuickRouteCapture` 状态机与几何/导出能力**：
+    - 新增纯 Swift、`Sendable` 的 `ScreenshotSessionState`、`SelectionRect`、`ResizeHandle` 与 `ScreenshotToolbarLayout`，支持 `idle` → `selecting` → `adjusting` → `committed` / `cancelled` 阶段流转、8 控制点（四角 + 四边）锚定缩放、选区内部平移、屏幕边界钳制、Retina `backingScaleFactor` 像素尺寸计算及底部动作栏智能防遮挡翻转定位；
+    - 新增 `ScreenFrameCapturing` 协议与基于 macOS 14+ `ScreenCaptureKit`（`SCShareableContent` + `SCScreenshotManager`）的 `ScreenCaptureKitFrameCapturer`，支持多显示器全屏定格帧抓取并排除自身进程窗口；
+    - 新增 `ScreenshotExportService` 与 `InteractiveScreenshotOutcome`，支持按选区精确裁剪 Retina `CGImage` 并导出 PNG 至 `TempMediaStore`（发送到分发页）、写入剪贴板（扩展 `ClipboardServicing.writeImageData(_:)`）或保存到用户指定路径；
+  - **`QuickRouteApp` 全屏定格蒙层与底部动作栏（`P7`）**：
+    - 新增多显示器无边框置顶定格蒙层（`ScreenshotOverlayController` / `ScreenshotOverlayWindow` / `ScreenshotOverlayCanvasView`），支持未选区压暗、选区高清透出、实时 `W × H` 像素尺寸徽标及鼠标光标反馈；
+    - 新增悬浮底部动作栏 `ScreenshotToolbarView`（近屏幕底边自动翻转至上方或内部底端，左侧预留标注工具槽位供后续阶段接入），提供 **发送到分发页**（`Enter` / 双击选区内部）、**仅复制到剪贴板**（`⌘C`，退出后通过轻量 `ScreenshotFeedbackHUD` 提示且不打开发布浮窗）、**保存到本地**（`⌘S`，置顶弹出 `NSSavePanel`）与 **取消**（`Esc`）；
+    - `AppController` 触发截图前继续复用 `PermissionManager` 检测「屏幕录制」权限，未授权时引导前往系统设置而不阻断文字捕捉流程；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/01`–`05`（新增 `US-12` 与 `TC-CAP-01`..`07`），并在 `Tests/QuickRouteTests` 新增 `ScreenshotSessionStateTests`、`ScreenshotExportServiceTests` 与 `ClipboardServiceTests` 隔离单元测试。
+
 ## [0.1.0] - 2026-12-01
 
 ### Added

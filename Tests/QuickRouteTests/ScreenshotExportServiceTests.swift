@@ -1,0 +1,188 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import QuickRouteCapture
+import QuickRouteCore
+import Testing
+
+@Suite("ScreenshotExportService Isolated Tests")
+struct ScreenshotExportServiceTests {
+    // MARK: - Helpers
+
+    /// Creates a synthetic 4-quadrant CGImage (top-left red, top-right green, bottom-left blue, bottom-right yellow)
+    /// so cropping tests verify exact pixel coordinates and Retina scaling without touching ScreenCaptureKit.
+    private static func makeQuadrantCGImage(pixelWidth: Int, pixelHeight: Int) throws -> CGImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let context = CGContext(
+            data: nil,
+            width: pixelWidth,
+            height: pixelHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: pixelWidth * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            throw AdapterError.encodingError(reason: "Failed to allocate test CGContext")
+        }
+
+        let halfW = pixelWidth / 2
+        let halfH = pixelHeight / 2
+
+        // CGContext uses bottom-left origin:
+        // y in [halfH, pixelHeight) is TOP half in image display coordinates;
+        // y in [0, halfH) is BOTTOM half in image display coordinates.
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1) // top-left: Red
+        context.fill(CGRect(x: 0, y: halfH, width: halfW, height: pixelHeight - halfH))
+
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1) // top-right: Green
+        context.fill(CGRect(x: halfW, y: halfH, width: pixelWidth - halfW, height: pixelHeight - halfH))
+
+        context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1) // bottom-left: Blue
+        context.fill(CGRect(x: 0, y: 0, width: halfW, height: halfH))
+
+        context.setFillColor(red: 1, green: 1, blue: 0, alpha: 1) // bottom-right: Yellow
+        context.fill(CGRect(x: halfW, y: 0, width: pixelWidth - halfW, height: halfH))
+
+        guard let image = context.makeImage() else {
+            throw AdapterError.encodingError(reason: "Failed to make test CGImage")
+        }
+        return image
+    }
+
+    private static func centerPixelRGB(of image: CGImage) throws -> (r: UInt8, g: UInt8, b: UInt8) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw AdapterError.encodingError(reason: "Failed to allocate 1x1 sampling CGContext")
+        }
+        let cx = image.width / 2
+        let cy = image.height / 2
+        if let singlePixel = image.cropping(to: CGRect(x: cx, y: cy, width: 1, height: 1)) {
+            context.draw(singlePixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return (pixel[0], pixel[1], pixel[2])
+    }
+
+    private static func makeRetinaFrame() throws -> CapturedDisplayFrame {
+        let image = try makeQuadrantCGImage(pixelWidth: 400, pixelHeight: 300)
+        return CapturedDisplayFrame(
+            displayID: 1,
+            frameInGlobalScreenSpace: SelectionRect(x: 0, y: 0, width: 200, height: 150),
+            logicalSize: ScreenshotSize(width: 200, height: 150),
+            backingScaleFactor: 2.0,
+            image: image
+        )
+    }
+
+    // MARK: - Tests
+
+    @Test("TC-CAP-05: Crops Retina CGImage accurately by logical coordinates and encodes valid PNG")
+    func cropsRetinaCGImageAccurately() throws {
+        let tempDir = try TestTempDirectory(prefix: "screenshot-crop")
+        defer { tempDir.cleanup() }
+
+        let mediaStore = TempMediaStore(
+            tmpDirectory: try tempDir.subdirectory("tmp-media"),
+            retryDirectory: try tempDir.subdirectory("retry-media")
+        )
+        let service = ScreenshotExportService(
+            tempMediaStore: mediaStore,
+            clipboardService: MockClipboardService(),
+            dateProvider: FixedDateProvider()
+        )
+        let frame = try Self.makeRetinaFrame()
+
+        // Crop top-right quadrant (logical x: 110..190, y: 10..65 -> 80x55 pt -> 160x110 px) -> Green
+        let topRightSelection = SelectionRect(x: 110, y: 10, width: 80, height: 55)
+        let croppedTopRight = try service.cropImage(from: frame, selection: topRightSelection)
+        #expect(croppedTopRight.width == 160)
+        #expect(croppedTopRight.height == 110)
+        let topRightRGB = try Self.centerPixelRGB(of: croppedTopRight)
+        #expect(topRightRGB.r < 20 && topRightRGB.g > 230 && topRightRGB.b < 20)
+
+        // Crop bottom-left quadrant (logical x: 10..90, y: 85..140 -> 80x55 pt -> 160x110 px) -> Blue
+        let bottomLeftSelection = SelectionRect(x: 10, y: 85, width: 80, height: 55)
+        let croppedBottomLeft = try service.cropImage(from: frame, selection: bottomLeftSelection)
+        #expect(croppedBottomLeft.width == 160)
+        #expect(croppedBottomLeft.height == 110)
+        let bottomLeftRGB = try Self.centerPixelRGB(of: croppedBottomLeft)
+        #expect(bottomLeftRGB.r < 20 && bottomLeftRGB.g < 20 && bottomLeftRGB.b > 230)
+
+        // Encode PNG and verify NSBitmapImageRep decodes exact dimensions
+        let pngData = try service.encodePNG(image: croppedTopRight)
+        let rep = try #require(NSBitmapImageRep(data: pngData))
+        #expect(rep.pixelsWide == 160)
+        #expect(rep.pixelsHigh == 110)
+    }
+
+    @Test("TC-CAP-06: Multi-exit exports write to TempMediaStore, ClipboardService, or user destination cleanly and propagate errors")
+    func multiExitExportsAndErrorHandling() async throws {
+        let tempDir = try TestTempDirectory(prefix: "screenshot-export")
+        defer { tempDir.cleanup() }
+
+        let tmpMediaDir = try tempDir.subdirectory("tmp-media")
+        let retryMediaDir = try tempDir.subdirectory("retry-media")
+        let saveDir = try tempDir.subdirectory("saved")
+        let mediaStore = TempMediaStore(tmpDirectory: tmpMediaDir, retryDirectory: retryMediaDir)
+        let mockClipboard = MockClipboardService()
+        let fixedDate = Date(timeIntervalSince1970: 1_732_600_000)
+        let service = ScreenshotExportService(
+            tempMediaStore: mediaStore,
+            clipboardService: mockClipboard,
+            dateProvider: FixedDateProvider(now: fixedDate)
+        )
+        let frame = try Self.makeRetinaFrame()
+        let selection = SelectionRect(x: 10, y: 10, width: 60, height: 40) // 120x80 px
+
+        // 1. Copy to clipboard writes PNG data without creating temp-media files
+        let copyOutcome = try service.exportToClipboard(from: frame, selection: selection)
+        #expect(copyOutcome == .copiedToClipboard(pixelSize: ScreenshotPixelSize(width: 120, height: 80)))
+        #expect(mockClipboard.writtenImageDatas.count == 1)
+        let copiedRep = try #require(NSBitmapImageRep(data: mockClipboard.writtenImageDatas[0]))
+        #expect(copiedRep.pixelsWide == 120)
+        #expect(copiedRep.pixelsHigh == 80)
+        let tmpFilesAfterCopy = try FileManager.default.contentsOfDirectory(at: tmpMediaDir, includingPropertiesForKeys: nil)
+        #expect(tmpFilesAfterCopy.isEmpty)
+
+        // 2. Save to file writes PNG directly to destination URL without polluting tmp-media
+        let saveURL = saveDir.appendingPathComponent("custom-capture.png")
+        let saveOutcome = try service.exportToFile(from: frame, selection: selection, destinationURL: saveURL)
+        #expect(saveOutcome == .savedToFile(url: saveURL, pixelSize: ScreenshotPixelSize(width: 120, height: 80)))
+        #expect(FileManager.default.fileExists(atPath: saveURL.path))
+        let savedRep = try #require(NSBitmapImageRep(data: try Data(contentsOf: saveURL)))
+        #expect(savedRep.pixelsWide == 120)
+        #expect(savedRep.pixelsHigh == 80)
+        let tmpFilesAfterSave = try FileManager.default.contentsOfDirectory(at: tmpMediaDir, includingPropertiesForKeys: nil)
+        #expect(tmpFilesAfterSave.isEmpty)
+
+        // 3. Send to capture panel writes PNG to TempMediaStore and returns AttachmentImage
+        let panelOutcome = try await service.exportToCapturePanel(from: frame, selection: selection)
+        guard case let .sendToCapturePanel(attachment) = panelOutcome else {
+            Issue.record("Expected .sendToCapturePanel, got \(panelOutcome)")
+            return
+        }
+        #expect(attachment.mimeType == "image/png")
+        #expect(attachment.createdAt == fixedDate)
+        #expect(attachment.localURL.deletingLastPathComponent().standardizedFileURL == tmpMediaDir.standardizedFileURL)
+        #expect(FileManager.default.fileExists(atPath: attachment.localURL.path))
+
+        // 4. Empty selection and clipboard error throw AdapterError
+        #expect(throws: AdapterError.self) {
+            _ = try service.cropImage(from: frame, selection: SelectionRect(x: 10, y: 10, width: 0, height: 20))
+        }
+
+        mockClipboard.setWriteError(AdapterError.handoffFailed(reason: "pasteboard unavailable"))
+        #expect(throws: AdapterError.self) {
+            _ = try service.exportToClipboard(from: frame, selection: selection)
+        }
+    }
+}

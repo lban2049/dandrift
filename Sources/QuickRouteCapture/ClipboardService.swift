@@ -42,15 +42,13 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
     /// 将指定本地图片文件内容写入剪贴板。
     public func writeImage(at url: URL) throws {
         let representations = try loadImageRepresentations(at: url)
+        try writeRepresentations(representations, text: nil, failureReason: "写入图片到剪贴板失败。")
+    }
 
-        try Self.pasteboardLock.withLock {
-            let pasteboard = resolvePasteboard()
-            pasteboard.clearContents()
-            let item = makePasteboardItem(text: nil, representations: representations)
-            guard pasteboard.writeObjects([item]) else {
-                throw AdapterError.handoffFailed(reason: "写入图片到剪贴板失败。")
-            }
-        }
+    /// 将内存中的图片二进制数据（如 PNG）标准化后写入剪贴板。
+    public func writeImageData(_ data: Data) throws {
+        let representations = try encodeImageRepresentations(from: data, sourceDescription: "内存图片数据")
+        try writeRepresentations(representations, text: nil, failureReason: "写入图片到剪贴板失败。")
     }
 
     /// 按需同时将文本与可选首图写入剪贴板。
@@ -61,16 +59,8 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
         }
 
         let representations = try loadImageRepresentations(at: imageURL)
-
-        try Self.pasteboardLock.withLock {
-            let pasteboard = resolvePasteboard()
-            pasteboard.clearContents()
-            let optionalText = text.isEmpty ? nil : text
-            let item = makePasteboardItem(text: optionalText, representations: representations)
-            guard pasteboard.writeObjects([item]) else {
-                throw AdapterError.handoffFailed(reason: "写入图文内容到剪贴板失败。")
-            }
-        }
+        let optionalText = text.isEmpty ? nil : text
+        try writeRepresentations(representations, text: optionalText, failureReason: "写入图文内容到剪贴板失败。")
     }
 
     /// 读取当前剪贴板中的图片并统一标准化为 PNG `Data` 列表。
@@ -111,6 +101,21 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
         let tiffData: Data?
     }
 
+    private func writeRepresentations(
+        _ representations: EncodedImageRepresentations,
+        text: String?,
+        failureReason: String
+    ) throws {
+        try Self.pasteboardLock.withLock {
+            let pasteboard = resolvePasteboard()
+            pasteboard.clearContents()
+            let item = makePasteboardItem(text: text, representations: representations)
+            guard pasteboard.writeObjects([item]) else {
+                throw AdapterError.handoffFailed(reason: failureReason)
+            }
+        }
+    }
+
     private func loadImageRepresentations(at url: URL) throws -> EncodedImageRepresentations {
         let rawData: Data
         do {
@@ -119,9 +124,17 @@ public final class ClipboardService: ClipboardServicing, @unchecked Sendable {
             throw AdapterError.fileSystemError(reason: "读取图片文件失败：\(error.localizedDescription)")
         }
 
-        guard let image = NSImage(data: rawData),
+        return try encodeImageRepresentations(from: rawData, sourceDescription: url.lastPathComponent)
+    }
+
+    private func encodeImageRepresentations(
+        from rawData: Data,
+        sourceDescription: String
+    ) throws -> EncodedImageRepresentations {
+        guard !rawData.isEmpty,
+              let image = NSImage(data: rawData),
               let pngData = Self.normalizedPNGData(from: rawData) ?? Self.pngData(from: image) else {
-            throw AdapterError.encodingError(reason: "无法解析或编码图片文件：\(url.lastPathComponent)")
+            throw AdapterError.encodingError(reason: "无法解析或编码图片：\(sourceDescription)")
         }
 
         return EncodedImageRepresentations(

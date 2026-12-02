@@ -8,6 +8,9 @@ public protocol ClipboardServicing: Sendable {
     /// 将指定本地图片文件内容写入剪贴板。
     func writeImage(at url: URL) throws
 
+    /// 将内存中的图片二进制数据（如 PNG）写入剪贴板。
+    func writeImageData(_ data: Data) throws
+
     /// 按需同时将文本与可选首图写入剪贴板。
     func writeTextAndImage(text: String, imageURL: URL?) throws
 

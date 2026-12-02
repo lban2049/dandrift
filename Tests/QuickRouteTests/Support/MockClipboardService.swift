@@ -11,6 +11,7 @@ final class MockClipboardService: ClipboardServicing, @unchecked Sendable {
     private let lock = NSLock()
     private var _writtenTexts: [String] = []
     private var _writtenImageURLs: [URL] = []
+    private var _writtenImageDatas: [Data] = []
     private var _writtenTextAndImages: [TextAndImageRecord] = []
     private var _imagesToRead: [Data]
     private var writeError: Error?
@@ -25,6 +26,10 @@ final class MockClipboardService: ClipboardServicing, @unchecked Sendable {
 
     var writtenImageURLs: [URL] {
         lock.withLock { _writtenImageURLs }
+    }
+
+    var writtenImageDatas: [Data] {
+        lock.withLock { _writtenImageDatas }
     }
 
     var writtenTextAndImages: [TextAndImageRecord] {
@@ -57,6 +62,15 @@ final class MockClipboardService: ClipboardServicing, @unchecked Sendable {
                 throw writeError
             }
             _writtenImageURLs.append(url)
+        }
+    }
+
+    func writeImageData(_ data: Data) throws {
+        try lock.withLock {
+            if let writeError {
+                throw writeError
+            }
+            _writtenImageDatas.append(data)
         }
     }
 
