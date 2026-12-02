@@ -150,6 +150,8 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
         var onToggleAnnotationTool: (AnnotationTool) -> Void
         var onSelectAnnotationColor: (AnnotationColorPreset) -> Void
         var onSelectAnnotationSizeTier: (AnnotationSizeTier) -> Void
+        var onSelectMosaicKind: (AnnotationMosaicKind) -> Void
+        var onSelectMosaicDrawMode: (AnnotationMosaicDrawMode) -> Void
         var onUndoAnnotation: () -> Void
         var onRedoAnnotation: () -> Void
         var onBeginAnnotationDraw: (UInt32, ScreenshotPoint, Bool) -> Void
@@ -164,6 +166,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
         var isShadowEnabled: Bool
         var activeTool: AnnotationTool?
         var selectedAnnotationID: UUID?
+        var selectedAnnotationTool: AnnotationTool?
         var style: AnnotationStyle
         var canUndo: Bool
         var canRedo: Bool
@@ -172,6 +175,13 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
 
         var hasStyleBar: Bool {
             activeTool != nil || selectedAnnotationID != nil || isEditingInlineText
+        }
+
+        var effectiveStyleTool: AnnotationTool? {
+            if isEditingInlineText {
+                return .text
+            }
+            return activeTool ?? selectedAnnotationTool
         }
     }
 
@@ -216,6 +226,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
             isShadowEnabled: true,
             activeTool: nil,
             selectedAnnotationID: nil,
+            selectedAnnotationTool: nil,
             style: .default,
             canUndo: false,
             canRedo: false,
@@ -264,9 +275,12 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
             styleBarSlot: {
                 ScreenshotAnnotationStyleBar(
                     style: state.style,
-                    activeTool: state.activeTool,
+                    effectiveTool: state.effectiveStyleTool,
+                    isDrawingMosaicToolActive: state.activeTool == .mosaic,
                     onSelectColor: callbacks.onSelectAnnotationColor,
-                    onSelectSizeTier: callbacks.onSelectAnnotationSizeTier
+                    onSelectSizeTier: callbacks.onSelectAnnotationSizeTier,
+                    onSelectMosaicKind: callbacks.onSelectMosaicKind,
+                    onSelectMosaicDrawMode: callbacks.onSelectMosaicDrawMode
                 )
             }
         )
@@ -452,7 +466,13 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
         if !visibleAnnotations.isEmpty, let cgContext = NSGraphicsContext.current?.cgContext {
             NSGraphicsContext.saveGraphicsState()
             selectionPath.addClip()
-            AnnotationRenderer.drawAnnotations(visibleAnnotations, in: cgContext, clipRect: selection)
+            AnnotationRenderer.drawAnnotations(
+                visibleAnnotations,
+                in: cgContext,
+                clipRect: selection,
+                sourceImage: capturedFrame.image,
+                sourceBounds: SelectionRect(bounds)
+            )
             NSGraphicsContext.restoreGraphicsState()
         }
 
@@ -719,6 +739,7 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
             isShadowEnabled: session.isWindowShadowEnabled,
             activeTool: annotationState.activeTool,
             selectedAnnotationID: annotationState.selectedAnnotationID,
+            selectedAnnotationTool: annotationState.selectedAnnotation?.tool,
             style: effectiveStyle,
             canUndo: annotationState.canUndo,
             canRedo: annotationState.canRedo,
@@ -843,8 +864,17 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
                         return
                     }
 
-                    // 当选中已有非画笔标注且直接点击它时，允许就地拖拽调整位置；其余区域按激活工具绘制新标注
-                    if activeTool != .pen,
+                    if activeTool == .stepNumber,
+                       let hitItem,
+                       case .stepNumber = hitItem.geometry {
+                        NSCursor.closedHand.set()
+                        callbacks.onBeginAnnotationMove(capturedFrame.displayID, hitItem.id, screenshotPoint)
+                        return
+                    }
+
+                    // 当选中已有矢量/文字标注且直接点击它时，允许就地拖拽调整位置；画笔/马赛克/聚光灯与其余区域按激活工具绘制新标注
+                    let supportsInToolMoveSelected = activeTool != .pen && activeTool != .mosaic && activeTool != .highlight
+                    if supportsInToolMoveSelected,
                        let hitItem,
                        hitItem.id == currentAnnotationState.selectedAnnotationID {
                         if event.clickCount == 2, case .text = hitItem.geometry {
@@ -953,7 +983,13 @@ final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
                     } else {
                         NSCursor.iBeam.set()
                     }
-                } else if activeTool != .pen,
+                } else if activeTool == .stepNumber {
+                    if let hitItem, case .stepNumber = hitItem.geometry {
+                        NSCursor.openHand.set()
+                    } else {
+                        NSCursor.crosshair.set()
+                    }
+                } else if activeTool != .pen && activeTool != .mosaic && activeTool != .highlight,
                           let hitItem,
                           hitItem.id == currentAnnotationState.selectedAnnotationID {
                     NSCursor.openHand.set()

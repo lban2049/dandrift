@@ -1,13 +1,16 @@
 import CoreGraphics
 import Foundation
 
-/// 交互式截图画布支持的基础标注工具类型（结构保留扩展性以便后续接入马赛克/聚光灯等工具）。
+/// 交互式截图画布支持的标注工具类型（基础矢量/文字标注 + 马赛克打码/步骤序号/高亮聚光灯）。
 public enum AnnotationTool: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
     case rectangle
     case ellipse
     case arrow
     case pen
     case text
+    case mosaic
+    case stepNumber
+    case highlight
 
     /// 面向工具栏与无障碍提示的中文显示名称。
     public var displayName: String {
@@ -17,6 +20,9 @@ public enum AnnotationTool: String, CaseIterable, Equatable, Hashable, Codable, 
         case .arrow: return "箭头"
         case .pen: return "画笔"
         case .text: return "文字"
+        case .mosaic: return "马赛克"
+        case .stepNumber: return "步骤序号"
+        case .highlight: return "高亮聚光灯"
         }
     }
 
@@ -28,8 +34,45 @@ public enum AnnotationTool: String, CaseIterable, Equatable, Hashable, Codable, 
         case .arrow: return "arrow.up.right"
         case .pen: return "scribble"
         case .text: return "textformat"
+        case .mosaic: return "checkerboard.rectangle"
+        case .stepNumber: return "1.circle"
+        case .highlight: return "flashlight.on.fill"
         }
     }
+}
+
+/// 隐私打码效果类型（像素化马赛克 / 高斯模糊）。
+public enum AnnotationMosaicKind: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
+    case pixelate
+    case gaussianBlur
+
+    /// 效果显示名称。
+    public var displayName: String {
+        switch self {
+        case .pixelate: return "马赛克"
+        case .gaussianBlur: return "高斯模糊"
+        }
+    }
+}
+
+/// 马赛克打码绘制方式（矩形框选 / 画笔涂抹）。
+public enum AnnotationMosaicDrawMode: String, CaseIterable, Equatable, Hashable, Codable, Sendable {
+    case rectangle
+    case brush
+
+    /// 绘制方式显示名称。
+    public var displayName: String {
+        switch self {
+        case .rectangle: return "框选"
+        case .brush: return "涂抹"
+        }
+    }
+}
+
+/// 马赛克打码几何区域。
+public enum AnnotationMosaicShape: Equatable, Hashable, Codable, Sendable {
+    case rectangle(SelectionRect)
+    case brush(points: [ScreenshotPoint], strokeWidth: Double)
 }
 
 /// 纯 Swift、`Sendable` 的 RGBA 颜色分量值（范围 `0.0...1.0`）。
@@ -137,20 +180,116 @@ public enum AnnotationSizeTier: String, CaseIterable, Equatable, Hashable, Codab
         case .large: return 24.0
         }
     }
+
+    /// 对应圆形步骤序号徽标半径（逻辑点）。
+    public var stepNumberRadius: Double {
+        switch self {
+        case .small: return 11.0
+        case .medium: return 14.0
+        case .large: return 18.0
+        }
+    }
+
+    /// 对应步骤序号徽标内数字字号（逻辑点）。
+    public var stepNumberFontSize: Double {
+        switch self {
+        case .small: return 12.0
+        case .medium: return 15.0
+        case .large: return 19.0
+        }
+    }
+
+    /// 对应像素化马赛克块尺寸（逻辑点）。
+    public var mosaicPixelScale: Double {
+        switch self {
+        case .small: return 8.0
+        case .medium: return 14.0
+        case .large: return 22.0
+        }
+    }
+
+    /// 对应高斯模糊半径（逻辑点）。
+    public var mosaicBlurRadius: Double {
+        switch self {
+        case .small: return 6.0
+        case .medium: return 12.0
+        case .large: return 20.0
+        }
+    }
+
+    /// 对应马赛克涂抹画笔直径（逻辑点）。
+    public var mosaicBrushWidth: Double {
+        switch self {
+        case .small: return 14.0
+        case .medium: return 22.0
+        case .large: return 34.0
+        }
+    }
+
+    /// 对应高亮聚光灯外部暗色遮罩不透明度。
+    public var highlightMaskAlpha: Double {
+        switch self {
+        case .small: return 0.36
+        case .medium: return 0.52
+        case .large: return 0.68
+        }
+    }
+
+    /// 马赛克强度标签。
+    public var mosaicIntensityDisplayName: String {
+        switch self {
+        case .small: return "弱"
+        case .medium: return "中"
+        case .large: return "强"
+        }
+    }
+
+    /// 聚光灯暗度标签。
+    public var highlightDimDisplayName: String {
+        switch self {
+        case .small: return "浅"
+        case .medium: return "中"
+        case .large: return "深"
+        }
+    }
 }
 
-/// 标注外观样式配置（颜色 + 线宽/字号档位）。
+/// 标注外观样式配置（颜色 + 档位 + 打码效果/模式）。
 public struct AnnotationStyle: Equatable, Hashable, Codable, Sendable {
-    /// 会话初始默认样式（红色 + 中档）。
+    /// 会话初始默认样式（红色 + 中档 + 框选像素马赛克）。
     public static let `default` = AnnotationStyle(color: .red, sizeTier: .medium)
 
     public var color: AnnotationColorPreset
     public var sizeTier: AnnotationSizeTier
+    public var mosaicKind: AnnotationMosaicKind
+    public var mosaicDrawMode: AnnotationMosaicDrawMode
+
+    private enum CodingKeys: String, CodingKey {
+        case color
+        case sizeTier
+        case mosaicKind
+        case mosaicDrawMode
+    }
 
     /// 创建标注样式。
-    public init(color: AnnotationColorPreset = .red, sizeTier: AnnotationSizeTier = .medium) {
+    public init(
+        color: AnnotationColorPreset = .red,
+        sizeTier: AnnotationSizeTier = .medium,
+        mosaicKind: AnnotationMosaicKind = .pixelate,
+        mosaicDrawMode: AnnotationMosaicDrawMode = .rectangle
+    ) {
         self.color = color
         self.sizeTier = sizeTier
+        self.mosaicKind = mosaicKind
+        self.mosaicDrawMode = mosaicDrawMode
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.color = try container.decodeIfPresent(AnnotationColorPreset.self, forKey: .color) ?? .red
+        self.sizeTier = try container.decodeIfPresent(AnnotationSizeTier.self, forKey: .sizeTier) ?? .medium
+        self.mosaicKind = try container.decodeIfPresent(AnnotationMosaicKind.self, forKey: .mosaicKind) ?? .pixelate
+        self.mosaicDrawMode = try container.decodeIfPresent(AnnotationMosaicDrawMode.self, forKey: .mosaicDrawMode) ?? .rectangle
     }
 
     /// 当前档位对应的描边线宽（pt）。
@@ -171,6 +310,9 @@ public enum AnnotationGeometry: Equatable, Hashable, Codable, Sendable {
     case arrow(start: ScreenshotPoint, end: ScreenshotPoint)
     case freehand(points: [ScreenshotPoint])
     case text(origin: ScreenshotPoint, content: String, maxWidth: Double?)
+    case mosaic(AnnotationMosaicShape)
+    case stepNumber(center: ScreenshotPoint, number: Int)
+    case highlight(SelectionRect)
 
     /// 按逻辑位移平移当前几何形状。
     public func translated(dx: Double, dy: Double) -> AnnotationGeometry {
@@ -195,7 +337,35 @@ public enum AnnotationGeometry: Equatable, Hashable, Codable, Sendable {
                 content: content,
                 maxWidth: maxWidth
             )
+        case let .mosaic(shape):
+            switch shape {
+            case let .rectangle(rect):
+                return .mosaic(.rectangle(SelectionRect(x: rect.x + safeDX, y: rect.y + safeDY, width: rect.width, height: rect.height)))
+            case let .brush(points, strokeWidth):
+                return .mosaic(.brush(
+                    points: points.map { ScreenshotPoint(x: $0.x + safeDX, y: $0.y + safeDY) },
+                    strokeWidth: strokeWidth
+                ))
+            }
+        case let .stepNumber(center, number):
+            return .stepNumber(
+                center: ScreenshotPoint(x: center.x + safeDX, y: center.y + safeDY),
+                number: number
+            )
+        case let .highlight(rect):
+            return .highlight(SelectionRect(x: rect.x + safeDX, y: rect.y + safeDY, width: rect.width, height: rect.height))
         }
+    }
+}
+
+/// 标注合成渲染图层优先级（底图之上依次为：马赛克/模糊 → 聚光灯暗色遮罩 → 前景标注）。
+public enum AnnotationRenderLayer: Int, Comparable, Sendable {
+    case mosaic = 0
+    case highlight = 1
+    case foreground = 2
+
+    public static func < (lhs: AnnotationRenderLayer, rhs: AnnotationRenderLayer) -> Bool {
+        lhs.rawValue < rhs.rawValue
     }
 }
 
@@ -220,6 +390,18 @@ public struct AnnotationItem: Identifiable, Equatable, Hashable, Codable, Sendab
         case .arrow: return .arrow
         case .freehand: return .pen
         case .text: return .text
+        case .mosaic: return .mosaic
+        case .stepNumber: return .stepNumber
+        case .highlight: return .highlight
+        }
+    }
+
+    /// 所属渲染图层。
+    public var renderLayer: AnnotationRenderLayer {
+        switch geometry {
+        case .mosaic: return .mosaic
+        case .highlight: return .highlight
+        case .rectangle, .ellipse, .arrow, .freehand, .text, .stepNumber: return .foreground
         }
     }
 
@@ -228,10 +410,10 @@ public struct AnnotationItem: Identifiable, Equatable, Hashable, Codable, Sendab
         AnnotationItem(id: id, style: style, geometry: geometry.translated(dx: dx, dy: dy))
     }
 
-    /// 返回包含该标注可视轮廓的逻辑外接矩形（用于编辑态选中框绘制）。
+    /// 返回包含该标注可视轮廓的逻辑外接矩形（用于编辑态选中框绘制与裁剪对齐）。
     public func boundingRect() -> SelectionRect {
         switch geometry {
-        case let .rectangle(rect), let .ellipse(rect):
+        case let .rectangle(rect), let .ellipse(rect), let .highlight(rect):
             return rect
         case let .arrow(start, end):
             var minX = min(start.x, end.x)
@@ -252,20 +434,7 @@ public struct AnnotationItem: Identifiable, Equatable, Hashable, Codable, Sendab
             }
             return SelectionRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
         case let .freehand(points):
-            guard let first = points.first else {
-                return SelectionRect(x: 0, y: 0, width: 0, height: 0)
-            }
-            var minX = first.x
-            var maxX = first.x
-            var minY = first.y
-            var maxY = first.y
-            for pt in points.dropFirst() {
-                minX = min(minX, pt.x)
-                maxX = max(maxX, pt.x)
-                minY = min(minY, pt.y)
-                maxY = max(maxY, pt.y)
-            }
-            return SelectionRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            return AnnotationGeometryHelper.pointsBoundingRect(points, padding: 0)
         case let .text(origin, content, maxWidth):
             return AnnotationRenderer.measureTextBounds(
                 content: content,
@@ -273,13 +442,29 @@ public struct AnnotationItem: Identifiable, Equatable, Hashable, Codable, Sendab
                 origin: origin,
                 maxWidth: maxWidth
             )
+        case let .mosaic(shape):
+            switch shape {
+            case let .rectangle(rect):
+                return rect
+            case let .brush(points, strokeWidth):
+                return AnnotationGeometryHelper.pointsBoundingRect(points, padding: strokeWidth / 2.0)
+            }
+        case let .stepNumber(center, _):
+            let radius = style.sizeTier.stepNumberRadius
+            return SelectionRect(
+                x: center.x - radius,
+                y: center.y - radius,
+                width: radius * 2.0,
+                height: radius * 2.0
+            )
         }
     }
 
-    /// 判断逻辑坐标点是否命中该标注（矩形与椭圆仅命中描边轮廓，箭头与画笔命中路径线段，文字命中排版包围盒）。
+    /// 判断逻辑坐标点是否命中该标注（矩形/椭圆命中描边轮廓，箭头/画笔/涂抹命中线段，文字/矩形马赛克/聚光灯命中包围盒，步骤序号命中圆形半径）。
     public func hitTest(at point: ScreenshotPoint, extraTolerance: Double = 0) -> Bool {
         guard point.x.isFinite, point.y.isFinite else { return false }
-        let tolerance = max(6.0, style.strokeWidth / 2.0 + 5.0 + max(0, extraTolerance))
+        let safeExtra = max(0, extraTolerance)
+        let tolerance = max(6.0, style.strokeWidth / 2.0 + 5.0 + safeExtra)
 
         switch geometry {
         case let .rectangle(rect):
@@ -331,16 +516,7 @@ public struct AnnotationItem: Identifiable, Equatable, Hashable, Codable, Sendab
             return false
 
         case let .freehand(points):
-            guard let first = points.first else { return false }
-            if points.count == 1 {
-                return hypot(point.x - first.x, point.y - first.y) <= tolerance
-            }
-            for idx in 0 ..< (points.count - 1) {
-                if AnnotationGeometryHelper.distance(from: point, toSegmentFrom: points[idx], to: points[idx + 1]) <= tolerance {
-                    return true
-                }
-            }
-            return false
+            return AnnotationGeometryHelper.hitTestPolyline(points, at: point, tolerance: tolerance)
 
         case .text:
             let box = boundingRect()
@@ -349,6 +525,34 @@ public struct AnnotationItem: Identifiable, Equatable, Hashable, Codable, Sendab
                 y: box.y - 4,
                 width: box.width + 8,
                 height: box.height + 8
+            )
+            return expanded.contains(point)
+
+        case let .mosaic(shape):
+            switch shape {
+            case let .rectangle(rect):
+                let expanded = SelectionRect(
+                    x: rect.x - 4 - safeExtra,
+                    y: rect.y - 4 - safeExtra,
+                    width: rect.width + 8 + safeExtra * 2,
+                    height: rect.height + 8 + safeExtra * 2
+                )
+                return expanded.contains(point)
+            case let .brush(points, strokeWidth):
+                let brushTolerance = max(6.0, strokeWidth / 2.0 + 4.0 + safeExtra)
+                return AnnotationGeometryHelper.hitTestPolyline(points, at: point, tolerance: brushTolerance)
+            }
+
+        case let .stepNumber(center, _):
+            let hitRadius = style.sizeTier.stepNumberRadius + 4.0 + safeExtra
+            return hypot(point.x - center.x, point.y - center.y) <= hitRadius
+
+        case let .highlight(rect):
+            let expanded = SelectionRect(
+                x: rect.x - 4 - safeExtra,
+                y: rect.y - 4 - safeExtra,
+                width: rect.width + 8 + safeExtra * 2,
+                height: rect.height + 8 + safeExtra * 2
             )
             return expanded.contains(point)
         }
@@ -432,6 +636,48 @@ public enum AnnotationGeometryHelper: Sendable {
             y: end.y - uy * notchDistance
         )
         return (tip: end, leftWing: leftWing, notch: notch, rightWing: rightWing)
+    }
+
+    /// 计算点集的外接矩形并可选向四周外扩内边距。
+    public static func pointsBoundingRect(_ points: [ScreenshotPoint], padding: Double) -> SelectionRect {
+        guard let first = points.first else {
+            return SelectionRect(x: 0, y: 0, width: 0, height: 0)
+        }
+        var minX = first.x
+        var maxX = first.x
+        var minY = first.y
+        var maxY = first.y
+        for pt in points.dropFirst() {
+            minX = min(minX, pt.x)
+            maxX = max(maxX, pt.x)
+            minY = min(minY, pt.y)
+            maxY = max(maxY, pt.y)
+        }
+        let safePadding = padding.isFinite ? max(0, padding) : 0
+        return SelectionRect(
+            x: minX - safePadding,
+            y: minY - safePadding,
+            width: (maxX - minX) + safePadding * 2.0,
+            height: (maxY - minY) + safePadding * 2.0
+        )
+    }
+
+    /// 判断逻辑坐标点是否命中折线路径。
+    public static func hitTestPolyline(
+        _ points: [ScreenshotPoint],
+        at point: ScreenshotPoint,
+        tolerance: Double
+    ) -> Bool {
+        guard let first = points.first else { return false }
+        if points.count == 1 {
+            return hypot(point.x - first.x, point.y - first.y) <= tolerance
+        }
+        for idx in 0 ..< (points.count - 1) {
+            if distance(from: point, toSegmentFrom: points[idx], to: points[idx + 1]) <= tolerance {
+                return true
+            }
+        }
+        return false
     }
 
     /// 计算点到线段的最短欧氏距离。

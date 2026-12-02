@@ -117,6 +117,12 @@ final class ScreenshotOverlayController {
             onSelectAnnotationSizeTier: { [weak self] sizeTier in
                 self?.handleSelectAnnotationSizeTier(sizeTier)
             },
+            onSelectMosaicKind: { [weak self] kind in
+                self?.handleSelectMosaicKind(kind)
+            },
+            onSelectMosaicDrawMode: { [weak self] mode in
+                self?.handleSelectMosaicDrawMode(mode)
+            },
             onUndoAnnotation: { [weak self] in
                 self?.handleUndoAnnotation()
             },
@@ -413,6 +419,20 @@ final class ScreenshotOverlayController {
             return
         }
         annotationState.setSizeTier(sizeTier, applyToSelected: true)
+        rememberedAnnotationStyle = annotationState.currentStyle
+        broadcastSessionUpdate()
+    }
+
+    private func handleSelectMosaicKind(_ kind: AnnotationMosaicKind) {
+        guard !isPresentingSavePanel else { return }
+        annotationState.setMosaicKind(kind, applyToSelected: true)
+        rememberedAnnotationStyle = annotationState.currentStyle
+        broadcastSessionUpdate()
+    }
+
+    private func handleSelectMosaicDrawMode(_ mode: AnnotationMosaicDrawMode) {
+        guard !isPresentingSavePanel else { return }
+        annotationState.setMosaicDrawMode(mode)
         rememberedAnnotationStyle = annotationState.currentStyle
         broadcastSessionUpdate()
     }

@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 新增交互式定格截图**马赛克打码、步骤序号与高亮聚光灯**（Xnip 风格增强第 3 阶段）：
+  - **`QuickRouteCapture` 分层标注与 `CoreImage` 像素级合成渲染**：
+    - 扩展 `AnnotationTool`、`AnnotationStyle`（向后兼容 `Codable`）与 `AnnotationGeometry`，新增 `.mosaic`（`AnnotationMosaicKind`：像素化 `.pixelate` / 高斯模糊 `.gaussianBlur`；`AnnotationMosaicDrawMode`：矩形框选 `.rectangle` / 画笔涂抹 `.brush`；3 档强度）、`.stepNumber`（圆形步骤序号 `① ② ③…`）与 `.highlight`（高亮聚光灯，3 档遮罩暗度）；
+    - 升级 `AnnotationCanvasState`：明确步骤序号按**当前画布已有步骤序号最大值 + 1**推导（画布无序号时从 `1` 开始，撤销/删除末尾自动回退连续、删除中间防重复），实现分视觉图层优先级命中测试（前景标注 > 马赛克 > 高亮聚光灯，层内逆 Z-order）、`Shift` 等比锁定、单步撤销/重做及移动/删除；
+    - 升级 `AnnotationRenderer`：接入原生 `CoreImage`（`CIPixellate` / `CIGaussianBlur` + `clampedToExtent()` 防边缘黑边泄漏）对底图打码区域进行真实像素级不可逆重绘，并在 `CGContext.beginTransparencyLayer` 内通过 `.clear` 镂空实现多聚光灯区域精确并集透出（避免 `evenOdd` 重叠反相），严格按 **底图 → 马赛克/高斯模糊 → 高亮聚光灯暗色遮罩 → 前景标注（矩形/椭圆/箭头/画笔/文字/步骤序号）** 图层顺序渲染；
+  - **`QuickRouteApp` 工具栏与交互适配**：
+    - 升级 `ScreenshotAnnotationToolbarSlot` 与自适应 `ScreenshotAnnotationStyleBar` 接入 `ScreenshotToolbarView`，补齐马赛克、步骤序号、高亮聚光灯 3 个工具图标及对应二级样式控件（马赛克/高斯模糊、框选/涂抹、强弱档位、聚光灯遮罩暗度与序号颜色/大小），并优化连续打码/连续高亮框选及已有步骤序号点击拖拽体验；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/02`–`05`（更新 `P7` 规格、`US-02`/`US-12` 映射与 `TC-E2E-02`，新增 `TC-CAP-18`..`22`），并在 `Tests/QuickRouteTests/ScreenshotAnnotationTests.swift` 补充像素级不可逆重绘、步骤序号推导、多聚光灯并集镂空与图层叠加顺序自动化验证。
 - 新增交互式定格截图**基础标注工具与撤销重做引擎**（Xnip 风格增强第 2 阶段）：
   - **`QuickRouteCapture` 标注引擎与离屏合成器**：
     - 新增纯 Swift、`Sendable` 的标注数据模型（`AnnotationModels.swift`：`AnnotationTool`、`AnnotationColorPreset`、`AnnotationSizeTier`、`AnnotationStyle`、`AnnotationGeometry`、`AnnotationItem`、`AnnotationGeometryHelper`），支持矩形框（含 `Shift` 锁定正方形）、椭圆框（含 `Shift` 锁定正圆）、矢量箭头、画笔自由绘制与多行自动换行文字标注，以及 7 色预设色板与小/中/大 3 档线宽/字号；
