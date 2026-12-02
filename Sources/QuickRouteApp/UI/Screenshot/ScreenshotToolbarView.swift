@@ -1,9 +1,17 @@
 import QuickRouteCapture
 import SwiftUI
 
-/// 截图选区底部悬浮动作栏：右侧提供多出口快捷操作，左侧预留未来标注工具扩展槽位，并在完整窗口吸附时提供阴影开关。
-struct ScreenshotToolbarView<AnnotationSlot: View>: View {
+/// 样式条相对于主工具栏的展开方向（工具栏在选区下方时样式条向下展开；翻转至上方或内部底端时向上展开）。
+enum ToolbarStyleBarPlacement: Equatable {
+    case below
+    case above
+}
+
+/// 截图选区底部悬浮动作栏：右侧提供多出口快捷操作，左侧接入基础标注工具槽位，并在激活工具/选中标注时展开紧凑样式条，在完整窗口吸附时提供阴影开关。
+struct ScreenshotToolbarView<AnnotationSlot: View, StyleBarSlot: View>: View {
     let hasAnnotationTools: Bool
+    let hasStyleBar: Bool
+    let styleBarPlacement: ToolbarStyleBarPlacement
     let showShadowToggle: Bool
     let isShadowEnabled: Bool
     let onToggleShadow: (() -> Void)?
@@ -12,6 +20,7 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
     let onCopy: () -> Void
     let onSendToCapturePanel: () -> Void
     @ViewBuilder let annotationSlot: () -> AnnotationSlot
+    @ViewBuilder let styleBarSlot: () -> StyleBarSlot
 
     @State private var hoveredButton: ToolbarButton?
 
@@ -25,6 +34,8 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
 
     init(
         hasAnnotationTools: Bool = false,
+        hasStyleBar: Bool = false,
+        styleBarPlacement: ToolbarStyleBarPlacement = .below,
         showShadowToggle: Bool = false,
         isShadowEnabled: Bool = true,
         onToggleShadow: (() -> Void)? = nil,
@@ -32,9 +43,12 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
         onSave: @escaping () -> Void,
         onCopy: @escaping () -> Void,
         onSendToCapturePanel: @escaping () -> Void,
-        @ViewBuilder annotationSlot: @escaping () -> AnnotationSlot
+        @ViewBuilder annotationSlot: @escaping () -> AnnotationSlot,
+        @ViewBuilder styleBarSlot: @escaping () -> StyleBarSlot
     ) {
         self.hasAnnotationTools = hasAnnotationTools
+        self.hasStyleBar = hasStyleBar
+        self.styleBarPlacement = styleBarPlacement
         self.showShadowToggle = showShadowToggle
         self.isShadowEnabled = isShadowEnabled
         self.onToggleShadow = onToggleShadow
@@ -43,9 +57,25 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
         self.onCopy = onCopy
         self.onSendToCapturePanel = onSendToCapturePanel
         self.annotationSlot = annotationSlot
+        self.styleBarSlot = styleBarSlot
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if hasStyleBar && styleBarPlacement == .above {
+                styleBarSlot()
+            }
+
+            mainToolbarBar
+
+            if hasStyleBar && styleBarPlacement == .below {
+                styleBarSlot()
+            }
+        }
+        .fixedSize()
+    }
+
+    private var mainToolbarBar: some View {
         HStack(spacing: 6) {
             if hasAnnotationTools {
                 annotationSlot()
@@ -222,7 +252,7 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
     }
 }
 
-extension ScreenshotToolbarView where AnnotationSlot == EmptyView {
+extension ScreenshotToolbarView where AnnotationSlot == EmptyView, StyleBarSlot == EmptyView {
     init(
         showShadowToggle: Bool = false,
         isShadowEnabled: Bool = true,
@@ -234,6 +264,8 @@ extension ScreenshotToolbarView where AnnotationSlot == EmptyView {
     ) {
         self.init(
             hasAnnotationTools: false,
+            hasStyleBar: false,
+            styleBarPlacement: .below,
             showShadowToggle: showShadowToggle,
             isShadowEnabled: isShadowEnabled,
             onToggleShadow: onToggleShadow,
@@ -241,7 +273,8 @@ extension ScreenshotToolbarView where AnnotationSlot == EmptyView {
             onSave: onSave,
             onCopy: onCopy,
             onSendToCapturePanel: onSendToCapturePanel,
-            annotationSlot: { EmptyView() }
+            annotationSlot: { EmptyView() },
+            styleBarSlot: { EmptyView() }
         )
     }
 }

@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- 新增交互式定格截图**基础标注工具与撤销重做引擎**（Xnip 风格增强第 2 阶段）：
+  - **`QuickRouteCapture` 标注引擎与离屏合成器**：
+    - 新增纯 Swift、`Sendable` 的标注数据模型（`AnnotationModels.swift`：`AnnotationTool`、`AnnotationColorPreset`、`AnnotationSizeTier`、`AnnotationStyle`、`AnnotationGeometry`、`AnnotationItem`、`AnnotationGeometryHelper`），支持矩形框（含 `Shift` 锁定正方形）、椭圆框（含 `Shift` 锁定正圆）、矢量箭头、画笔自由绘制与多行自动换行文字标注，以及 7 色预设色板与小/中/大 3 档线宽/字号；
+    - 新增纯 Swift 画布状态机 `AnnotationCanvasState`，支持会话内样式记忆、逆 Z-order 精准命中测试、选中移动（单次拖拽合并为单步撤销）、删除、选区切换重置保护与有上限的 Undo / Redo 历史栈；
+    - 新增基于 CoreGraphics + CoreText 的矢量与离屏渲染器 `AnnotationRenderer`，使浮层实时预览与 Retina 导出共享同一套绘制管线；扩展 `ScreenshotExportService`（`cropImage` / `exportToCapturePanel` / `exportToClipboard` / `exportToFile`），导出时先在裁剪区按原图坐标系精确合成全部标注，再在开启阴影时应用 `ScreenshotShadowStyle`，确保三出口所见即所得；
+  - **`QuickRouteApp` 标注画布交互与工具栏 UI**：
+    - 新增 `ScreenshotAnnotationToolbarSlot` 与 `ScreenshotAnnotationStyleBar` 接入 `ScreenshotToolbarView` 左侧预留槽位，提供 5 种基础工具图标、撤销/重做按钮，以及在激活工具或选中标注时随工具栏位置自适应向上/下方展开的紧凑颜色与粗细/字号样式条；
+    - 升级 `ScreenshotOverlayCanvasView` / `ScreenshotOverlayWindow` / `ScreenshotOverlayController`：支持选区内实时矢量预览与选中虚线外框、行内自适应 `NSTextView` 文字编辑、`Shift` 等比锁定、`⌘Z`/`⇧⌘Z` 撤销重做、`Delete`/`Backspace` 删除选中标注及拖拽 8 控制点微调选区时标注与原图像素严密对齐；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/02`–`05`（更新 `P7` 规格、`US-02`/`US-12` 映射与 `TC-E2E-02`，新增 `TC-CAP-12`..`17`），并在 `Tests/QuickRouteTests` 新增 `ScreenshotAnnotationTests` 与补充 `ScreenshotExportServiceTests`。
 - 新增交互式定格截图**窗口自动吸附**与**可选窗口柔和阴影**（Xnip 风格增强第 4 阶段）：
   - **`QuickRouteCapture` 窗口采集与阴影合成能力**：
     - 新增 `WindowSnapResolver`、`CapturableWindowInfo`、`WindowSnapTarget`、`WindowListProviding` 协议及默认 `CGWindowListProvider` 实现，按屏幕 Z-order（从前到后）采集可见应用窗口，自动过滤自身定格浮层、隐藏/最小化窗口、零宽高或过小辅助窗口、非标准层级窗口与跨屏外部区域，并支持 AppKit/Quartz 多显示器坐标系转换与窗口跨屏边界裁剪；

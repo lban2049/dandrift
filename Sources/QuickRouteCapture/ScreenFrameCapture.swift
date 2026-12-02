@@ -198,10 +198,11 @@ public struct ScreenshotExportService: Sendable {
         self.dateProvider = dateProvider
     }
 
-    /// 按逻辑选区与定格帧实际像素比率精确裁剪 `CGImage`；传入 `shadowStyle` 时自动合成透明边距、圆角与柔和 macOS 投影。
+    /// 按逻辑选区与定格帧实际像素比率精确裁剪 `CGImage`；先经 `AnnotationRenderer` 在裁剪区域渲染全部标注，传入 `shadowStyle` 时再自动合成透明边距、圆角与柔和 macOS 投影。
     public func cropImage(
         from frame: CapturedDisplayFrame,
         selection: SelectionRect,
+        annotations: [AnnotationItem] = [],
         shadowStyle: ScreenshotShadowStyle? = nil
     ) throws -> CGImage {
         guard !selection.isEmpty,
@@ -233,16 +234,24 @@ public struct ScreenshotExportService: Sendable {
         let pixelH = min(rawPixelH, frame.image.height - pixelY)
 
         let cropRect = CGRect(x: pixelX, y: pixelY, width: pixelW, height: pixelH)
-        guard let cropped = frame.image.cropping(to: cropRect) else {
+        guard let rawCropped = frame.image.cropping(to: cropRect) else {
             throw AdapterError.encodingError(reason: "裁剪截图像素区域失败。")
         }
 
+        let annotated = try AnnotationRenderer.render(
+            onto: rawCropped,
+            selection: clampedSelection,
+            scaleX: scaleX,
+            scaleY: scaleY,
+            annotations: annotations
+        )
+
         guard let shadowStyle else {
-            return cropped
+            return annotated
         }
 
         let effectiveScale = max(1.0, (scaleX + scaleY) / 2.0)
-        return try renderWithWindowShadow(cropped, style: shadowStyle, scale: effectiveScale)
+        return try renderWithWindowShadow(annotated, style: shadowStyle, scale: effectiveScale)
     }
 
     private func renderWithWindowShadow(
@@ -335,13 +344,19 @@ public struct ScreenshotExportService: Sendable {
         return mutableData as Data
     }
 
-    /// 裁剪并落盘至 `TempMediaStore`，生成供发布浮窗使用的 `AttachmentImage`。
+    /// 裁剪并合成标注后落盘至 `TempMediaStore`，生成供发布浮窗使用的 `AttachmentImage`。
     public func exportToCapturePanel(
         from frame: CapturedDisplayFrame,
         selection: SelectionRect,
+        annotations: [AnnotationItem] = [],
         shadowStyle: ScreenshotShadowStyle? = nil
     ) async throws -> InteractiveScreenshotOutcome {
-        let cropped = try cropImage(from: frame, selection: selection, shadowStyle: shadowStyle)
+        let cropped = try cropImage(
+            from: frame,
+            selection: selection,
+            annotations: annotations,
+            shadowStyle: shadowStyle
+        )
         let pngData = try encodePNG(image: cropped)
         let url = try await tempMediaStore.saveTemporaryImage(
             data: pngData,
@@ -356,13 +371,19 @@ public struct ScreenshotExportService: Sendable {
         return .sendToCapturePanel(attachment)
     }
 
-    /// 裁剪并直接写入剪贴板，不向 `TempMediaStore` 写入临时文件。
+    /// 裁剪并合成标注后直接写入剪贴板，不向 `TempMediaStore` 写入临时文件。
     public func exportToClipboard(
         from frame: CapturedDisplayFrame,
         selection: SelectionRect,
+        annotations: [AnnotationItem] = [],
         shadowStyle: ScreenshotShadowStyle? = nil
     ) throws -> InteractiveScreenshotOutcome {
-        let cropped = try cropImage(from: frame, selection: selection, shadowStyle: shadowStyle)
+        let cropped = try cropImage(
+            from: frame,
+            selection: selection,
+            annotations: annotations,
+            shadowStyle: shadowStyle
+        )
         let pngData = try encodePNG(image: cropped)
         try clipboardService.writeImageData(pngData)
         return .copiedToClipboard(
@@ -370,14 +391,20 @@ public struct ScreenshotExportService: Sendable {
         )
     }
 
-    /// 裁剪并原子写入用户指定的本地 PNG 文件路径。
+    /// 裁剪并合成标注后原子写入用户指定的本地 PNG 文件路径。
     public func exportToFile(
         from frame: CapturedDisplayFrame,
         selection: SelectionRect,
         destinationURL: URL,
+        annotations: [AnnotationItem] = [],
         shadowStyle: ScreenshotShadowStyle? = nil
     ) throws -> InteractiveScreenshotOutcome {
-        let cropped = try cropImage(from: frame, selection: selection, shadowStyle: shadowStyle)
+        let cropped = try cropImage(
+            from: frame,
+            selection: selection,
+            annotations: annotations,
+            shadowStyle: shadowStyle
+        )
         let pngData = try encodePNG(image: cropped)
         do {
             try FileManager.default.createDirectory(

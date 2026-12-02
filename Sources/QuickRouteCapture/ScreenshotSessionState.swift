@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 
 /// 交互式截图坐标点（采用所属显示器左上角为原点的逻辑点坐标）。
-public struct ScreenshotPoint: Equatable, Hashable, Sendable {
+public struct ScreenshotPoint: Equatable, Hashable, Codable, Sendable {
     public var x: Double
     public var y: Double
 
@@ -25,7 +25,7 @@ public struct ScreenshotPoint: Equatable, Hashable, Sendable {
 }
 
 /// 交互式截图逻辑尺寸（点）。
-public struct ScreenshotSize: Equatable, Hashable, Sendable {
+public struct ScreenshotSize: Equatable, Hashable, Codable, Sendable {
     public var width: Double
     public var height: Double
 
@@ -65,7 +65,7 @@ public struct ScreenshotPixelSize: Equatable, Hashable, Sendable {
 }
 
 /// 交互式截图选区矩形（采用所属显示器左上角为原点的逻辑点坐标）。
-public struct SelectionRect: Equatable, Hashable, Sendable {
+public struct SelectionRect: Equatable, Hashable, Codable, Sendable {
     public var x: Double
     public var y: Double
     public var width: Double

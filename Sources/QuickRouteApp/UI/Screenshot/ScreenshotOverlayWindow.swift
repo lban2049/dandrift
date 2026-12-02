@@ -10,6 +10,12 @@ final class ScreenshotOverlayWindow: NSWindow {
         var onEnter: () -> Void
         var onCopy: () -> Void
         var onSave: () -> Void
+        var onUndo: () -> Void
+        var onRedo: () -> Void
+        var onDeleteSelectedAnnotation: () -> Bool
+        var onCommitInlineTextEdit: () -> Void
+        var onCancelInlineTextEdit: () -> Void
+        var isEditingInlineText: () -> Bool
     }
 
     let displayID: UInt32
@@ -46,7 +52,11 @@ final class ScreenshotOverlayWindow: NSWindow {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        keyActions.onEscape()
+        if keyActions.isEditingInlineText() {
+            keyActions.onCancelInlineTextEdit()
+        } else {
+            keyActions.onEscape()
+        }
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -67,6 +77,19 @@ final class ScreenshotOverlayWindow: NSWindow {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers?.lowercased()
 
+        // 行内文字编辑激活时，保留普通输入、换行、退格与文本内快捷键，仅拦截 Esc 与 ⌘Return 结束编辑
+        if keyActions.isEditingInlineText() {
+            if event.keyCode == 53 && flags.isEmpty {
+                keyActions.onCancelInlineTextEdit()
+                return true
+            }
+            if (event.keyCode == 36 || event.keyCode == 76) && flags.contains(.command) {
+                keyActions.onCommitInlineTextEdit()
+                return true
+            }
+            return false
+        }
+
         if event.keyCode == 53 && flags.isEmpty {
             keyActions.onEscape()
             return true
@@ -75,6 +98,12 @@ final class ScreenshotOverlayWindow: NSWindow {
         if (event.keyCode == 36 || event.keyCode == 76) && flags.isEmpty {
             keyActions.onEnter()
             return true
+        }
+
+        if (event.keyCode == 51 || event.keyCode == 117) && flags.isEmpty {
+            if keyActions.onDeleteSelectedAnnotation() {
+                return true
+            }
         }
 
         if flags == .command && key == "c" {
@@ -87,13 +116,23 @@ final class ScreenshotOverlayWindow: NSWindow {
             return true
         }
 
+        if flags == .command && key == "z" {
+            keyActions.onUndo()
+            return true
+        }
+
+        if flags == [.command, .shift] && key == "z" {
+            keyActions.onRedo()
+            return true
+        }
+
         return false
     }
 }
 
-/// 负责渲染定格全屏图像、暗化遮罩、选区框、8 控制点、尺寸徽标及底部悬浮工具栏的 AppKit 画布视图。
+/// 负责渲染定格全屏图像、暗化遮罩、选区框、实时标注层、8 控制点、尺寸徽标及底部悬浮工具栏的 AppKit 画布视图。
 @MainActor
-final class ScreenshotOverlayCanvasView: NSView {
+final class ScreenshotOverlayCanvasView: NSView, NSTextViewDelegate {
     struct Callbacks {
         var onMouseMoved: (UInt32, ScreenshotPoint) -> Void
         var onMouseExited: (UInt32) -> Void
@@ -108,9 +147,42 @@ final class ScreenshotOverlayCanvasView: NSView {
         var onSave: () -> Void
         var onCopy: () -> Void
         var onSendToCapturePanel: () -> Void
+        var onToggleAnnotationTool: (AnnotationTool) -> Void
+        var onSelectAnnotationColor: (AnnotationColorPreset) -> Void
+        var onSelectAnnotationSizeTier: (AnnotationSizeTier) -> Void
+        var onUndoAnnotation: () -> Void
+        var onRedoAnnotation: () -> Void
+        var onBeginAnnotationDraw: (UInt32, ScreenshotPoint, Bool) -> Void
+        var onBeginAnnotationMove: (UInt32, UUID, ScreenshotPoint) -> Void
+        var onSelectAnnotationID: (UInt32, UUID?) -> Void
+        var onShiftModifierChanged: (UInt32, Bool) -> Void
+        var onCommitTextAnnotation: (UInt32, ScreenshotPoint, String, Double?, AnnotationStyle, UUID?) -> Void
     }
 
-    private static let defaultToolbarSize = ScreenshotSize(width: 348, height: 42)
+    private struct ToolbarRenderState: Equatable {
+        var showShadowToggle: Bool
+        var isShadowEnabled: Bool
+        var activeTool: AnnotationTool?
+        var selectedAnnotationID: UUID?
+        var style: AnnotationStyle
+        var canUndo: Bool
+        var canRedo: Bool
+        var isEditingInlineText: Bool
+        var styleBarPlacement: ToolbarStyleBarPlacement
+
+        var hasStyleBar: Bool {
+            activeTool != nil || selectedAnnotationID != nil || isEditingInlineText
+        }
+    }
+
+    private struct InlineTextSession {
+        let editingID: UUID?
+        let origin: ScreenshotPoint
+        let maxWidth: Double
+        var style: AnnotationStyle
+    }
+
+    private static let defaultToolbarSize = ScreenshotSize(width: 520, height: 42)
     private static let handleDrawRadius: CGFloat = 4.5
 
     let capturedFrame: CapturedDisplayFrame
@@ -118,8 +190,15 @@ final class ScreenshotOverlayCanvasView: NSView {
     private let callbacks: Callbacks
     private let toolbarHostingView: NSHostingView<AnyView>
     private var currentSession: ScreenshotSessionState?
+    private var currentAnnotationState = AnnotationCanvasState()
     private var trackingArea: NSTrackingArea?
-    private var renderedShadowToggleState: (show: Bool, enabled: Bool)?
+    private var renderedToolbarState: ToolbarRenderState?
+    private var inlineTextEditor: InlineAnnotationTextView?
+    private var inlineTextSession: InlineTextSession?
+
+    var isEditingInlineText: Bool {
+        inlineTextEditor != nil
+    }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -132,15 +211,25 @@ final class ScreenshotOverlayCanvasView: NSView {
         let logicalNSSize = capturedFrame.logicalSize.cgSize
         self.frozenNSImage = NSImage(cgImage: capturedFrame.image, size: logicalNSSize)
 
-        let initialToolbar = Self.makeToolbarView(
+        let initialToolbarState = ToolbarRenderState(
             showShadowToggle: false,
             isShadowEnabled: true,
+            activeTool: nil,
+            selectedAnnotationID: nil,
+            style: .default,
+            canUndo: false,
+            canRedo: false,
+            isEditingInlineText: false,
+            styleBarPlacement: .below
+        )
+        let initialToolbar = Self.makeToolbarView(
+            state: initialToolbarState,
             callbacks: callbacks
         )
         let hosting = NSHostingView(rootView: AnyView(initialToolbar))
         hosting.isHidden = true
         self.toolbarHostingView = hosting
-        self.renderedShadowToggleState = (show: false, enabled: true)
+        self.renderedToolbarState = initialToolbarState
 
         super.init(frame: NSRect(origin: .zero, size: logicalNSSize))
         self.wantsLayer = true
@@ -148,18 +237,38 @@ final class ScreenshotOverlayCanvasView: NSView {
     }
 
     private static func makeToolbarView(
-        showShadowToggle: Bool,
-        isShadowEnabled: Bool,
+        state: ToolbarRenderState,
         callbacks: Callbacks
-    ) -> ScreenshotToolbarView<EmptyView> {
+    ) -> ScreenshotToolbarView<ScreenshotAnnotationToolbarSlot, ScreenshotAnnotationStyleBar> {
         ScreenshotToolbarView(
-            showShadowToggle: showShadowToggle,
-            isShadowEnabled: isShadowEnabled,
+            hasAnnotationTools: true,
+            hasStyleBar: state.hasStyleBar,
+            styleBarPlacement: state.styleBarPlacement,
+            showShadowToggle: state.showShadowToggle,
+            isShadowEnabled: state.isShadowEnabled,
             onToggleShadow: callbacks.onToggleShadow,
             onCancel: callbacks.onCancel,
             onSave: callbacks.onSave,
             onCopy: callbacks.onCopy,
-            onSendToCapturePanel: callbacks.onSendToCapturePanel
+            onSendToCapturePanel: callbacks.onSendToCapturePanel,
+            annotationSlot: {
+                ScreenshotAnnotationToolbarSlot(
+                    activeTool: state.activeTool,
+                    canUndo: state.canUndo,
+                    canRedo: state.canRedo,
+                    onToggleTool: callbacks.onToggleAnnotationTool,
+                    onUndo: callbacks.onUndoAnnotation,
+                    onRedo: callbacks.onRedoAnnotation
+                )
+            },
+            styleBarSlot: {
+                ScreenshotAnnotationStyleBar(
+                    style: state.style,
+                    activeTool: state.activeTool,
+                    onSelectColor: callbacks.onSelectAnnotationColor,
+                    onSelectSizeTier: callbacks.onSelectAnnotationSizeTier
+                )
+            }
         )
     }
 
@@ -168,10 +277,77 @@ final class ScreenshotOverlayCanvasView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func updateSession(_ session: ScreenshotSessionState) {
+    func updateSession(_ session: ScreenshotSessionState, annotationState: AnnotationCanvasState) {
         self.currentSession = session
-        updateToolbarPlacement(for: session)
+        self.currentAnnotationState = annotationState
+
+        if session.phase != .adjusting || session.activeDisplayID != capturedFrame.displayID {
+            discardInlineTextWithoutCommit()
+        } else if let editor = inlineTextEditor, window?.firstResponder !== editor {
+            window?.makeFirstResponder(editor)
+        }
+
+        updateToolbarPlacement(for: session, annotationState: annotationState)
         needsDisplay = true
+    }
+
+    /// 在行内文字编辑过程中响应工具栏颜色/字号调整，即时刷新输入框样式并保持输入焦点。
+    func updateInlineTextStyle(color: AnnotationColorPreset? = nil, sizeTier: AnnotationSizeTier? = nil) {
+        guard let editor = inlineTextEditor, var textSession = inlineTextSession else { return }
+        if let color {
+            textSession.style.color = color
+        }
+        if let sizeTier {
+            textSession.style.sizeTier = sizeTier
+        }
+        inlineTextSession = textSession
+        applyStyle(textSession.style, to: editor)
+        resizeInlineTextEditor(editor, maxWidth: textSession.maxWidth)
+        if window?.firstResponder !== editor {
+            window?.makeFirstResponder(editor)
+        }
+        if let currentSession {
+            updateToolbarPlacement(for: currentSession, annotationState: currentAnnotationState)
+        }
+        needsDisplay = true
+    }
+
+    /// 将当前尚未结束的行内文本输入提交为正式标注并关闭编辑框。
+    func commitInlineTextIfNeeded() {
+        guard let editor = inlineTextEditor, let textSession = inlineTextSession else { return }
+        let rawText = editor.string
+        let origin = textSession.origin
+        let maxWidth = textSession.maxWidth
+        let style = textSession.style
+        let editingID = textSession.editingID
+
+        editor.delegate = nil
+        editor.removeFromSuperview()
+        inlineTextEditor = nil
+        inlineTextSession = nil
+        window?.makeFirstResponder(self)
+
+        callbacks.onCommitTextAnnotation(
+            capturedFrame.displayID,
+            origin,
+            rawText,
+            maxWidth,
+            style,
+            editingID
+        )
+    }
+
+    /// 结束当前行内文字编辑：非空则保留提交，纯空白则自动丢弃。
+    func finishOrDiscardInlineTextEdit() {
+        commitInlineTextIfNeeded()
+    }
+
+    private func discardInlineTextWithoutCommit() {
+        guard let editor = inlineTextEditor else { return }
+        editor.delegate = nil
+        editor.removeFromSuperview()
+        inlineTextEditor = nil
+        inlineTextSession = nil
     }
 
     override func updateTrackingAreas() {
@@ -267,6 +443,19 @@ final class ScreenshotOverlayCanvasView: NSView {
             NSGraphicsContext.restoreGraphicsState()
         }
 
+        // 2c. 在选区内部实时叠加矢量标注层（裁剪于选区轮廓内，与导出渲染管线严格同源）
+        let visibleAnnotations: [AnnotationItem] = {
+            let items = currentAnnotationState.renderableItems
+            guard let editingID = inlineTextSession?.editingID else { return items }
+            return items.filter { $0.id != editingID }
+        }()
+        if !visibleAnnotations.isEmpty, let cgContext = NSGraphicsContext.current?.cgContext {
+            NSGraphicsContext.saveGraphicsState()
+            selectionPath.addClip()
+            AnnotationRenderer.drawAnnotations(visibleAnnotations, in: cgContext, clipRect: selection)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+
         // 3. 绘制高对比度双层选区边框
         NSColor.black.withAlphaComponent(0.35).setStroke()
         let outerRect = selRect.insetBy(dx: -0.5, dy: -0.5)
@@ -280,8 +469,12 @@ final class ScreenshotOverlayCanvasView: NSView {
         selectionPath.lineWidth = 1.5
         selectionPath.stroke()
 
-        // 4. 在微调阶段绘制 8 个控制点（四角 + 四边）
+        // 4. 在微调阶段绘制选中标注辅助虚线框与 8 个控制点（四角 + 四边）
         if session.phase == .adjusting {
+            if let selected = currentAnnotationState.selectedAnnotation,
+               inlineTextSession?.editingID != selected.id {
+                drawSelectedAnnotationOutline(for: selected)
+            }
             drawResizeHandles(for: selection)
         }
 
@@ -289,6 +482,26 @@ final class ScreenshotOverlayCanvasView: NSView {
         if let pixelSize = session.activePixelSize {
             drawPixelSizeBadge(text: pixelSize.displayText, for: selection)
         }
+    }
+
+    private func drawSelectedAnnotationOutline(for item: AnnotationItem) {
+        let box = item.boundingRect().cgRect.insetBy(dx: -5, dy: -5)
+        guard box.width > 0, box.height > 0 else { return }
+
+        NSGraphicsContext.saveGraphicsState()
+        let outlinePath = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+        outlinePath.lineWidth = 1.25
+        let pattern: [CGFloat] = [4, 3]
+        outlinePath.setLineDash(pattern, count: pattern.count, phase: 0)
+        NSColor.white.withAlphaComponent(0.92).setStroke()
+        outlinePath.stroke()
+
+        let innerAccent = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+        innerAccent.lineWidth = 1.0
+        innerAccent.setLineDash(pattern, count: pattern.count, phase: 3.5)
+        NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+        innerAccent.stroke()
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func drawHoveredWindowHighlight(_ target: WindowSnapTarget, session: ScreenshotSessionState) {
@@ -369,9 +582,127 @@ final class ScreenshotOverlayCanvasView: NSView {
         attrString.draw(at: textOrigin)
     }
 
+    // MARK: - Inline Text Editor
+
+    private func beginInlineTextEditing(
+        at point: ScreenshotPoint,
+        selection: SelectionRect,
+        existingItem: AnnotationItem?
+    ) {
+        let style = existingItem?.style ?? currentAnnotationState.currentStyle
+        let origin: ScreenshotPoint
+        let maxWidth: Double
+        let initialContent: String
+        let editingID: UUID?
+
+        if let existingItem, case let .text(existingOrigin, existingContent, existingMaxWidth) = existingItem.geometry {
+            origin = existingOrigin
+            maxWidth = existingMaxWidth ?? max(80.0, selection.maxX - existingOrigin.x - 8.0)
+            initialContent = existingContent
+            editingID = existingItem.id
+            callbacks.onSelectAnnotationID(capturedFrame.displayID, existingItem.id)
+        } else {
+            let minAvailableWidth = min(120.0, max(60.0, selection.width - 12.0))
+            let clampedX = min(
+                max(point.x, selection.minX + 4.0),
+                max(selection.minX + 4.0, selection.maxX - minAvailableWidth - 4.0)
+            )
+            let minHeight = ceil(style.fontSize * 1.5)
+            let clampedY = min(
+                max(point.y, selection.minY + 4.0),
+                max(selection.minY + 4.0, selection.maxY - minHeight - 4.0)
+            )
+            origin = ScreenshotPoint(x: clampedX, y: clampedY)
+            maxWidth = max(60.0, selection.maxX - clampedX - 8.0)
+            initialContent = ""
+            editingID = nil
+        }
+
+        let editor = InlineAnnotationTextView(frame: NSRect(
+            x: CGFloat(origin.x) - 4,
+            y: CGFloat(origin.y) - 2,
+            width: CGFloat(maxWidth) + 8,
+            height: ceil(CGFloat(style.fontSize) * 1.45) + 6
+        ))
+        editor.delegate = self
+        editor.isRichText = false
+        editor.importsGraphics = false
+        editor.allowsUndo = true
+        editor.isHorizontallyResizable = false
+        editor.isVerticallyResizable = true
+        editor.drawsBackground = true
+        editor.backgroundColor = NSColor.black.withAlphaComponent(0.24)
+        editor.textContainerInset = NSSize(width: 4, height: 2)
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.widthTracksTextView = false
+        editor.textContainer?.containerSize = NSSize(width: CGFloat(maxWidth), height: .greatestFiniteMagnitude)
+        editor.wantsLayer = true
+        editor.layer?.cornerRadius = 4
+        editor.layer?.borderWidth = 1
+        editor.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.9).cgColor
+
+        editor.string = initialContent
+        applyStyle(style, to: editor)
+        editor.onCommitShortcut = { [weak self] in
+            self?.commitInlineTextIfNeeded()
+        }
+        editor.onCancelShortcut = { [weak self] in
+            self?.finishOrDiscardInlineTextEdit()
+        }
+
+        inlineTextSession = InlineTextSession(
+            editingID: editingID,
+            origin: origin,
+            maxWidth: maxWidth,
+            style: style
+        )
+        inlineTextEditor = editor
+        addSubview(editor)
+        resizeInlineTextEditor(editor, maxWidth: maxWidth)
+
+        window?.makeFirstResponder(editor)
+        if !initialContent.isEmpty {
+            editor.setSelectedRange(NSRange(location: (initialContent as NSString).length, length: 0))
+        }
+
+        if let currentSession {
+            updateToolbarPlacement(for: currentSession, annotationState: currentAnnotationState)
+        }
+        needsDisplay = true
+    }
+
+    private func applyStyle(_ style: AnnotationStyle, to editor: NSTextView) {
+        let font = NSFont.systemFont(ofSize: CGFloat(style.fontSize), weight: .medium)
+        let color = NSColor(cgColor: style.color.cgColor) ?? .systemRed
+        editor.font = font
+        editor.textColor = color
+        editor.insertionPointColor = color
+    }
+
+    private func resizeInlineTextEditor(_ editor: NSTextView, maxWidth: Double) {
+        guard let textContainer = editor.textContainer, let layoutManager = editor.layoutManager else {
+            return
+        }
+        textContainer.containerSize = NSSize(width: CGFloat(maxWidth), height: .greatestFiniteMagnitude)
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer)
+        let lineHeight = ceil(CGFloat(inlineTextSession?.style.fontSize ?? 18.0) * 1.4)
+        let desiredWidth = max(min(CGFloat(maxWidth) + 8, max(72, ceil(used.width) + 18)), 72)
+        let desiredHeight = max(lineHeight + 6, ceil(used.height) + 6)
+        editor.frame.size = NSSize(width: desiredWidth, height: desiredHeight)
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard let editor = inlineTextEditor, let textSession = inlineTextSession else { return }
+        resizeInlineTextEditor(editor, maxWidth: textSession.maxWidth)
+    }
+
     // MARK: - Toolbar Placement
 
-    private func updateToolbarPlacement(for session: ScreenshotSessionState) {
+    private func updateToolbarPlacement(
+        for session: ScreenshotSessionState,
+        annotationState: AnnotationCanvasState
+    ) {
         guard session.isToolbarVisible,
               session.activeDisplayID == capturedFrame.displayID,
               let selection = session.selection else {
@@ -379,38 +710,72 @@ final class ScreenshotOverlayCanvasView: NSView {
             return
         }
 
-        let desiredToggleState = (show: session.canToggleWindowShadow, enabled: session.isWindowShadowEnabled)
-        if renderedShadowToggleState?.show != desiredToggleState.show
-            || renderedShadowToggleState?.enabled != desiredToggleState.enabled {
+        let currentPlacement = renderedToolbarState?.styleBarPlacement ?? .below
+        let effectiveStyle = inlineTextSession?.style
+            ?? annotationState.selectedAnnotation?.style
+            ?? annotationState.currentStyle
+        var desiredState = ToolbarRenderState(
+            showShadowToggle: session.canToggleWindowShadow,
+            isShadowEnabled: session.isWindowShadowEnabled,
+            activeTool: annotationState.activeTool,
+            selectedAnnotationID: annotationState.selectedAnnotationID,
+            style: effectiveStyle,
+            canUndo: annotationState.canUndo,
+            canRedo: annotationState.canRedo,
+            isEditingInlineText: isEditingInlineText,
+            styleBarPlacement: currentPlacement
+        )
+
+        if renderedToolbarState != desiredState {
             toolbarHostingView.rootView = AnyView(
-                Self.makeToolbarView(
-                    showShadowToggle: desiredToggleState.show,
-                    isShadowEnabled: desiredToggleState.enabled,
-                    callbacks: callbacks
-                )
+                Self.makeToolbarView(state: desiredState, callbacks: callbacks)
             )
-            renderedShadowToggleState = desiredToggleState
+            renderedToolbarState = desiredState
         }
 
         toolbarHostingView.layoutSubtreeIfNeeded()
-        let fitting = toolbarHostingView.fittingSize
-        let resolvedToolbarSize: ScreenshotSize
-        if fitting.width > 40 && fitting.height > 20 {
-            resolvedToolbarSize = ScreenshotSize(fitting)
-        } else {
-            resolvedToolbarSize = Self.defaultToolbarSize
-        }
+        var resolvedToolbarSize = resolvedSize(from: toolbarHostingView.fittingSize)
 
-        let result = ScreenshotToolbarLayout.computeToolbarFrame(
+        var layoutResult = ScreenshotToolbarLayout.computeToolbarFrame(
             for: selection,
             toolbarSize: resolvedToolbarSize,
             in: SelectionRect(bounds)
         )
-        toolbarHostingView.frame = result.frame.cgRect
+
+        let expectedStyleBarPlacement: ToolbarStyleBarPlacement = (layoutResult.placement == .below) ? .below : .above
+        if desiredState.hasStyleBar && desiredState.styleBarPlacement != expectedStyleBarPlacement {
+            desiredState.styleBarPlacement = expectedStyleBarPlacement
+            toolbarHostingView.rootView = AnyView(
+                Self.makeToolbarView(state: desiredState, callbacks: callbacks)
+            )
+            renderedToolbarState = desiredState
+            toolbarHostingView.layoutSubtreeIfNeeded()
+            resolvedToolbarSize = resolvedSize(from: toolbarHostingView.fittingSize)
+            layoutResult = ScreenshotToolbarLayout.computeToolbarFrame(
+                for: selection,
+                toolbarSize: resolvedToolbarSize,
+                in: SelectionRect(bounds)
+            )
+        }
+
+        toolbarHostingView.frame = layoutResult.frame.cgRect
         toolbarHostingView.isHidden = false
     }
 
-    // MARK: - Mouse & Cursor Handling
+    private func resolvedSize(from fitting: NSSize) -> ScreenshotSize {
+        if fitting.width > 40 && fitting.height > 20 {
+            return ScreenshotSize(fitting)
+        }
+        return Self.defaultToolbarSize
+    }
+
+    // MARK: - Mouse, Keyboard & Cursor Handling
+
+    override func flagsChanged(with event: NSEvent) {
+        let isShiftPressed = event.modifierFlags.contains(.shift)
+        callbacks.onShiftModifierChanged(capturedFrame.displayID, isShiftPressed)
+        super.flagsChanged(with: event)
+    }
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -430,8 +795,15 @@ final class ScreenshotOverlayCanvasView: NSView {
         window?.makeKey()
         let point = convert(event.locationInWindow, from: nil)
         let screenshotPoint = ScreenshotPoint(point)
+        let isShiftPressed = event.modifierFlags.contains(.shift)
 
         guard let session = currentSession else { return }
+
+        // 若当前正在行内编辑文字，点击输入框外任意画布位置先完成本次文字输入
+        let wasEditingText = isEditingInlineText
+        if wasEditingText {
+            commitInlineTextIfNeeded()
+        }
 
         switch session.phase {
         case .idle:
@@ -447,13 +819,66 @@ final class ScreenshotOverlayCanvasView: NSView {
             case let .handle(handle):
                 cursor(for: handle).set()
                 callbacks.onBeginResize(capturedFrame.displayID, handle)
+
             case .interior:
-                if event.clickCount == 2 {
-                    callbacks.onDoubleClickCommit()
-                    return
+                guard let selection = session.selection else { return }
+                let hitItem = currentAnnotationState.hitTest(at: screenshotPoint)
+
+                if let activeTool = currentAnnotationState.activeTool {
+                    if activeTool == .text {
+                        if let hitItem, case .text = hitItem.geometry {
+                            if event.clickCount == 2 {
+                                beginInlineTextEditing(at: screenshotPoint, selection: selection, existingItem: hitItem)
+                            } else {
+                                NSCursor.closedHand.set()
+                                callbacks.onBeginAnnotationMove(capturedFrame.displayID, hitItem.id, screenshotPoint)
+                            }
+                            return
+                        }
+                        if wasEditingText {
+                            // 刚结束上一个文本编辑时，此次点击仅完成提交，不立即误开第二个空文本框
+                            return
+                        }
+                        beginInlineTextEditing(at: screenshotPoint, selection: selection, existingItem: nil)
+                        return
+                    }
+
+                    // 当选中已有非画笔标注且直接点击它时，允许就地拖拽调整位置；其余区域按激活工具绘制新标注
+                    if activeTool != .pen,
+                       let hitItem,
+                       hitItem.id == currentAnnotationState.selectedAnnotationID {
+                        if event.clickCount == 2, case .text = hitItem.geometry {
+                            beginInlineTextEditing(at: screenshotPoint, selection: selection, existingItem: hitItem)
+                        } else {
+                            NSCursor.closedHand.set()
+                            callbacks.onBeginAnnotationMove(capturedFrame.displayID, hitItem.id, screenshotPoint)
+                        }
+                        return
+                    }
+
+                    NSCursor.crosshair.set()
+                    callbacks.onBeginAnnotationDraw(capturedFrame.displayID, screenshotPoint, isShiftPressed)
+                } else {
+                    // 未激活绘图工具（指针模式）：命中已有标注则选中并移动，命中空处则平移选区或双击发送
+                    if let hitItem {
+                        if event.clickCount == 2, case .text = hitItem.geometry {
+                            beginInlineTextEditing(at: screenshotPoint, selection: selection, existingItem: hitItem)
+                        } else {
+                            NSCursor.closedHand.set()
+                            callbacks.onBeginAnnotationMove(capturedFrame.displayID, hitItem.id, screenshotPoint)
+                        }
+                        return
+                    }
+
+                    callbacks.onSelectAnnotationID(capturedFrame.displayID, nil)
+                    if event.clickCount == 2 {
+                        callbacks.onDoubleClickCommit()
+                        return
+                    }
+                    NSCursor.closedHand.set()
+                    callbacks.onBeginMove(capturedFrame.displayID, screenshotPoint)
                 }
-                NSCursor.closedHand.set()
-                callbacks.onBeginMove(capturedFrame.displayID, screenshotPoint)
+
             case .outside:
                 NSCursor.crosshair.set()
                 callbacks.onBeginSelection(capturedFrame.displayID, screenshotPoint)
@@ -466,6 +891,8 @@ final class ScreenshotOverlayCanvasView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        let isShiftPressed = event.modifierFlags.contains(.shift)
+        callbacks.onShiftModifierChanged(capturedFrame.displayID, isShiftPressed)
         callbacks.onMouseDragged(capturedFrame.displayID, ScreenshotPoint(point))
         if let session = currentSession,
            session.phase == .selecting,
@@ -489,6 +916,11 @@ final class ScreenshotOverlayCanvasView: NSView {
             return
         }
 
+        if let editor = inlineTextEditor, editor.frame.contains(point) {
+            NSCursor.iBeam.set()
+            return
+        }
+
         guard let session = currentSession else {
             NSCursor.crosshair.set()
             return
@@ -508,11 +940,31 @@ final class ScreenshotOverlayCanvasView: NSView {
             return
         }
 
-        switch session.hitTest(at: ScreenshotPoint(point), on: capturedFrame.displayID) {
+        let screenshotPoint = ScreenshotPoint(point)
+        switch session.hitTest(at: screenshotPoint, on: capturedFrame.displayID) {
         case let .handle(handle):
             cursor(for: handle).set()
         case .interior:
-            NSCursor.openHand.set()
+            let hitItem = currentAnnotationState.hitTest(at: screenshotPoint)
+            if let activeTool = currentAnnotationState.activeTool {
+                if activeTool == .text {
+                    if let hitItem, case .text = hitItem.geometry {
+                        NSCursor.openHand.set()
+                    } else {
+                        NSCursor.iBeam.set()
+                    }
+                } else if activeTool != .pen,
+                          let hitItem,
+                          hitItem.id == currentAnnotationState.selectedAnnotationID {
+                    NSCursor.openHand.set()
+                } else {
+                    NSCursor.crosshair.set()
+                }
+            } else if hitItem != nil {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.openHand.set()
+            }
         case .outside:
             NSCursor.crosshair.set()
         }
@@ -535,5 +987,29 @@ final class ScreenshotOverlayCanvasView: NSView {
             }
             return .crosshair
         }
+    }
+}
+
+/// 专用于选区内文字标注的行内透明 `NSTextView`（拦截 `⌘Return` 与 `Esc` 完成输入）。
+@MainActor
+private final class InlineAnnotationTextView: NSTextView {
+    var onCommitShortcut: (() -> Void)?
+    var onCancelShortcut: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancelShortcut?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if (event.keyCode == 36 || event.keyCode == 76) && flags.contains(.command) {
+            onCommitShortcut?()
+            return
+        }
+        if event.keyCode == 53 && flags.isEmpty {
+            onCancelShortcut?()
+            return
+        }
+        super.keyDown(with: event)
     }
 }

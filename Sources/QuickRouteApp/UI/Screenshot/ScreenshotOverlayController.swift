@@ -4,12 +4,15 @@ import QuickRouteCapture
 import QuickRouteCore
 import UniformTypeIdentifiers
 
-/// 交互式全屏定格截图协调器：负责抓取多屏定格帧、展示蒙层窗口、驱动状态机及执行多出口导出。
+/// 交互式全屏定格截图协调器：负责抓取多屏定格帧、展示蒙层窗口、驱动选区与标注状态机及执行多出口合成导出。
 @MainActor
 final class ScreenshotOverlayController {
     private var windows: [UInt32: ScreenshotOverlayWindow] = [:]
     private var framesByDisplayID: [UInt32: CapturedDisplayFrame] = [:]
     private var session: ScreenshotSessionState?
+    private var annotationState = AnnotationCanvasState()
+    private var rememberedAnnotationStyle: AnnotationStyle = .default
+    private var isShiftPressed = false
     private var exportService: ScreenshotExportService?
     private var continuation: CheckedContinuation<InteractiveScreenshotOutcome, Error>?
     private var isPresentingSavePanel = false
@@ -49,6 +52,8 @@ final class ScreenshotOverlayController {
         self.framesByDisplayID = Dictionary(uniqueKeysWithValues: frames.map { ($0.displayID, $0) })
         self.exportService = exportService
         self.session = initialState
+        self.annotationState = AnnotationCanvasState(initialStyle: rememberedAnnotationStyle)
+        self.isShiftPressed = false
         self.onShadowPreferenceChanged = onShadowPreferenceChanged
 
         return try await withCheckedThrowingContinuation { cont in
@@ -102,6 +107,43 @@ final class ScreenshotOverlayController {
             },
             onSendToCapturePanel: { [weak self] in
                 self?.handleCommit(.sendToCapturePanel)
+            },
+            onToggleAnnotationTool: { [weak self] tool in
+                self?.handleToggleAnnotationTool(tool)
+            },
+            onSelectAnnotationColor: { [weak self] color in
+                self?.handleSelectAnnotationColor(color)
+            },
+            onSelectAnnotationSizeTier: { [weak self] sizeTier in
+                self?.handleSelectAnnotationSizeTier(sizeTier)
+            },
+            onUndoAnnotation: { [weak self] in
+                self?.handleUndoAnnotation()
+            },
+            onRedoAnnotation: { [weak self] in
+                self?.handleRedoAnnotation()
+            },
+            onBeginAnnotationDraw: { [weak self] displayID, point, shiftPressed in
+                self?.handleBeginAnnotationDraw(displayID: displayID, at: point, isShiftPressed: shiftPressed)
+            },
+            onBeginAnnotationMove: { [weak self] displayID, id, point in
+                self?.handleBeginAnnotationMove(displayID: displayID, id: id, at: point)
+            },
+            onSelectAnnotationID: { [weak self] displayID, id in
+                self?.handleSelectAnnotationID(displayID: displayID, id: id)
+            },
+            onShiftModifierChanged: { [weak self] displayID, shiftPressed in
+                self?.handleShiftModifierChanged(displayID: displayID, isShiftPressed: shiftPressed)
+            },
+            onCommitTextAnnotation: { [weak self] displayID, origin, content, maxWidth, style, editingID in
+                self?.handleCommitTextAnnotation(
+                    displayID: displayID,
+                    origin: origin,
+                    content: content,
+                    maxWidth: maxWidth,
+                    style: style,
+                    editingExistingID: editingID
+                )
             }
         )
 
@@ -117,6 +159,24 @@ final class ScreenshotOverlayController {
             },
             onSave: { [weak self] in
                 self?.handleCommit(.saveToFile)
+            },
+            onUndo: { [weak self] in
+                self?.handleUndoAnnotation()
+            },
+            onRedo: { [weak self] in
+                self?.handleRedoAnnotation()
+            },
+            onDeleteSelectedAnnotation: { [weak self] in
+                self?.handleDeleteSelectedAnnotation() ?? false
+            },
+            onCommitInlineTextEdit: { [weak self] in
+                self?.commitActiveInlineTextIfNeeded()
+            },
+            onCancelInlineTextEdit: { [weak self] in
+                self?.commitActiveInlineTextIfNeeded()
+            },
+            isEditingInlineText: { [weak self] in
+                self?.isAnyWindowEditingInlineText() ?? false
             }
         )
 
@@ -127,7 +187,7 @@ final class ScreenshotOverlayController {
                 canvasCallbacks: callbacks,
                 keyActions: keyActions
             )
-            window.canvasView.updateSession(initialState)
+            window.canvasView.updateSession(initialState, annotationState: annotationState)
             createdWindows[frame.displayID] = window
         }
         self.windows = createdWindows
@@ -167,11 +227,26 @@ final class ScreenshotOverlayController {
     private func broadcastSessionUpdate() {
         guard let session else { return }
         for window in windows.values {
-            window.canvasView.updateSession(session)
+            window.canvasView.updateSession(session, annotationState: annotationState)
         }
     }
 
-    // MARK: - Interaction Handlers
+    private func isAnyWindowEditingInlineText() -> Bool {
+        windows.values.contains { $0.canvasView.isEditingInlineText }
+    }
+
+    private func commitActiveInlineTextIfNeeded() {
+        guard let activeDisplayID = session?.activeDisplayID,
+              let canvas = windows[activeDisplayID]?.canvasView else {
+            for window in windows.values where window.canvasView.isEditingInlineText {
+                window.canvasView.commitInlineTextIfNeeded()
+            }
+            return
+        }
+        canvas.commitInlineTextIfNeeded()
+    }
+
+    // MARK: - Selection & Window Snap Handlers
 
     private func handleMouseMoved(displayID: UInt32, at point: ScreenshotPoint) {
         guard !isPresentingSavePanel, var session, session.phase == .idle else {
@@ -211,6 +286,7 @@ final class ScreenshotOverlayController {
 
     private func handleBeginSelection(displayID: UInt32, at point: ScreenshotPoint) {
         guard !isPresentingSavePanel, var session else { return }
+        annotationState.resetForNewSelection()
         session.beginSelection(displayID: displayID, at: point)
         self.session = session
         broadcastSessionUpdate()
@@ -240,34 +316,205 @@ final class ScreenshotOverlayController {
 
     private func handleMouseDragged(displayID: UInt32, to point: ScreenshotPoint) {
         guard !isPresentingSavePanel,
-              var session,
+              let session,
               session.activeDisplayID == displayID else {
             return
         }
 
-        switch session.interaction {
+        if annotationState.isDrawing {
+            annotationState.updateDrawing(
+                to: point,
+                isAspectLocked: isShiftPressed,
+                in: session.selection
+            )
+            broadcastSessionUpdate()
+            return
+        }
+
+        if annotationState.isMovingSelection {
+            annotationState.updateMoveSelectedAnnotation(to: point)
+            broadcastSessionUpdate()
+            return
+        }
+
+        var updatedSession = session
+        switch updatedSession.interaction {
         case .drawing:
-            session.updateSelection(to: point)
+            updatedSession.updateSelection(to: point)
         case .moving:
-            session.updateMove(to: point)
+            updatedSession.updateMove(to: point)
         case .resizing:
-            session.updateResize(to: point)
+            updatedSession.updateResize(to: point)
         case .none:
             return
         }
 
-        self.session = session
+        self.session = updatedSession
         broadcastSessionUpdate()
     }
 
     private func handleMouseUp(displayID: UInt32) {
         guard !isPresentingSavePanel,
-              var session,
+              let session,
               session.activeDisplayID == displayID else {
             return
         }
-        session.endInteraction()
-        self.session = session
+
+        if annotationState.isDrawing {
+            _ = annotationState.finishDrawing()
+            broadcastSessionUpdate()
+            return
+        }
+
+        if annotationState.isMovingSelection {
+            _ = annotationState.endMoveSelectedAnnotation()
+            broadcastSessionUpdate()
+            return
+        }
+
+        var updatedSession = session
+        updatedSession.endInteraction()
+        self.session = updatedSession
+        broadcastSessionUpdate()
+    }
+
+    // MARK: - Annotation Handlers
+
+    private func handleToggleAnnotationTool(_ tool: AnnotationTool) {
+        guard !isPresentingSavePanel else { return }
+        commitActiveInlineTextIfNeeded()
+        annotationState.toggleTool(tool)
+        broadcastSessionUpdate()
+    }
+
+    private func handleSelectAnnotationColor(_ color: AnnotationColorPreset) {
+        guard !isPresentingSavePanel else { return }
+        if isAnyWindowEditingInlineText() {
+            annotationState.setColor(color, applyToSelected: false)
+            rememberedAnnotationStyle = annotationState.currentStyle
+            if let activeID = session?.activeDisplayID {
+                windows[activeID]?.canvasView.updateInlineTextStyle(color: color)
+            }
+            return
+        }
+        annotationState.setColor(color, applyToSelected: true)
+        rememberedAnnotationStyle = annotationState.currentStyle
+        broadcastSessionUpdate()
+    }
+
+    private func handleSelectAnnotationSizeTier(_ sizeTier: AnnotationSizeTier) {
+        guard !isPresentingSavePanel else { return }
+        if isAnyWindowEditingInlineText() {
+            annotationState.setSizeTier(sizeTier, applyToSelected: false)
+            rememberedAnnotationStyle = annotationState.currentStyle
+            if let activeID = session?.activeDisplayID {
+                windows[activeID]?.canvasView.updateInlineTextStyle(sizeTier: sizeTier)
+            }
+            return
+        }
+        annotationState.setSizeTier(sizeTier, applyToSelected: true)
+        rememberedAnnotationStyle = annotationState.currentStyle
+        broadcastSessionUpdate()
+    }
+
+    private func handleUndoAnnotation() {
+        guard !isPresentingSavePanel, !isAnyWindowEditingInlineText() else { return }
+        if annotationState.undo() {
+            broadcastSessionUpdate()
+        }
+    }
+
+    private func handleRedoAnnotation() {
+        guard !isPresentingSavePanel, !isAnyWindowEditingInlineText() else { return }
+        if annotationState.redo() {
+            broadcastSessionUpdate()
+        }
+    }
+
+    private func handleDeleteSelectedAnnotation() -> Bool {
+        guard !isPresentingSavePanel, !isAnyWindowEditingInlineText() else { return false }
+        let deleted = annotationState.deleteSelectedAnnotation()
+        if deleted {
+            broadcastSessionUpdate()
+        }
+        return deleted
+    }
+
+    private func handleBeginAnnotationDraw(
+        displayID: UInt32,
+        at point: ScreenshotPoint,
+        isShiftPressed: Bool
+    ) {
+        guard !isPresentingSavePanel,
+              let session,
+              session.phase == .adjusting,
+              session.activeDisplayID == displayID else {
+            return
+        }
+        self.isShiftPressed = isShiftPressed
+        annotationState.beginDrawing(at: point, isAspectLocked: isShiftPressed, in: session.selection)
+        broadcastSessionUpdate()
+    }
+
+    private func handleBeginAnnotationMove(
+        displayID: UInt32,
+        id: UUID,
+        at point: ScreenshotPoint
+    ) {
+        guard !isPresentingSavePanel,
+              let session,
+              session.phase == .adjusting,
+              session.activeDisplayID == displayID else {
+            return
+        }
+        annotationState.selectAnnotation(id: id)
+        _ = annotationState.beginMoveSelectedAnnotation(at: point)
+        broadcastSessionUpdate()
+    }
+
+    private func handleSelectAnnotationID(displayID: UInt32, id: UUID?) {
+        guard !isPresentingSavePanel,
+              let session,
+              session.phase == .adjusting,
+              session.activeDisplayID == displayID else {
+            return
+        }
+        annotationState.selectAnnotation(id: id)
+        broadcastSessionUpdate()
+    }
+
+    private func handleShiftModifierChanged(displayID: UInt32, isShiftPressed: Bool) {
+        self.isShiftPressed = isShiftPressed
+        guard let session,
+              session.activeDisplayID == displayID,
+              annotationState.isDrawing else {
+            return
+        }
+        annotationState.setAspectLocked(isShiftPressed, in: session.selection)
+        broadcastSessionUpdate()
+    }
+
+    private func handleCommitTextAnnotation(
+        displayID: UInt32,
+        origin: ScreenshotPoint,
+        content: String,
+        maxWidth: Double?,
+        style: AnnotationStyle,
+        editingExistingID: UUID?
+    ) {
+        guard let session,
+              session.phase == .adjusting,
+              session.activeDisplayID == displayID else {
+            return
+        }
+        _ = annotationState.commitTextAnnotation(
+            origin: origin,
+            content: content,
+            maxWidth: maxWidth,
+            style: style,
+            editingExistingID: editingExistingID
+        )
+        rememberedAnnotationStyle = annotationState.currentStyle
         broadcastSessionUpdate()
     }
 
@@ -280,8 +527,10 @@ final class ScreenshotOverlayController {
     }
 
     private func handleCommit(_ action: ScreenshotExitAction) {
-        guard !isPresentingSavePanel,
-              var currentSession = session,
+        guard !isPresentingSavePanel else { return }
+        commitActiveInlineTextIfNeeded()
+
+        guard var currentSession = session,
               currentSession.phase == .adjusting,
               let displayID = currentSession.activeDisplayID,
               let selection = currentSession.selection,
@@ -290,6 +539,7 @@ final class ScreenshotOverlayController {
             return
         }
 
+        let annotations = annotationState.items
         let shadowStyle = currentSession.activeShadowStyle
 
         switch action {
@@ -297,6 +547,7 @@ final class ScreenshotOverlayController {
             presentSavePanelAndExport(
                 frame: frame,
                 selection: selection,
+                annotations: annotations,
                 shadowStyle: shadowStyle,
                 exportService: exportService
             )
@@ -308,6 +559,7 @@ final class ScreenshotOverlayController {
                 let outcome = try exportService.exportToClipboard(
                     from: frame,
                     selection: selection,
+                    annotations: annotations,
                     shadowStyle: shadowStyle
                 )
                 finish(with: .success(outcome))
@@ -324,6 +576,7 @@ final class ScreenshotOverlayController {
                     let outcome = try await exportService.exportToCapturePanel(
                         from: frame,
                         selection: selection,
+                        annotations: annotations,
                         shadowStyle: shadowStyle
                     )
                     self.finish(with: .success(outcome))
@@ -337,6 +590,7 @@ final class ScreenshotOverlayController {
     private func presentSavePanelAndExport(
         frame: CapturedDisplayFrame,
         selection: SelectionRect,
+        annotations: [AnnotationItem],
         shadowStyle: ScreenshotShadowStyle?,
         exportService: ScreenshotExportService
     ) {
@@ -358,7 +612,7 @@ final class ScreenshotOverlayController {
         isPresentingSavePanel = false
 
         guard response == .OK, let destinationURL = savePanel.url else {
-            // 用户取消保存面板：恢复定格蒙层层级并保持当前选区继续微调
+            // 用户取消保存面板：恢复定格蒙层层级并保持当前选区与标注继续微调
             for window in windows.values {
                 window.level = .screenSaver
             }
@@ -380,6 +634,7 @@ final class ScreenshotOverlayController {
                 from: frame,
                 selection: selection,
                 destinationURL: destinationURL,
+                annotations: annotations,
                 shadowStyle: shadowStyle
             )
             finish(with: .success(outcome))
@@ -399,6 +654,8 @@ final class ScreenshotOverlayController {
         windows.removeAll()
         framesByDisplayID.removeAll()
         session = nil
+        annotationState = AnnotationCanvasState(initialStyle: rememberedAnnotationStyle)
+        isShiftPressed = false
         exportService = nil
         isPresentingSavePanel = false
         onShadowPreferenceChanged = nil
