@@ -49,21 +49,6 @@ struct CapturePanelView: View {
             .onDrop(of: [.fileURL, .image], isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers: providers)
             }
-            .sheet(item: $controller.lightboxImage) { image in
-                let displayURL = controller.resolvedDisplayURL(for: image)
-                let displayImage = AttachmentImage(
-                    id: image.id,
-                    localURL: displayURL,
-                    mimeType: image.mimeType,
-                    createdAt: image.createdAt
-                )
-                ImageLightboxSheet(
-                    image: displayImage,
-                    onCopyImage: { controller.copyImageToClipboard($0) },
-                    onDeleteImage: { controller.removeImage(id: $0.id) },
-                    onClose: { controller.lightboxImage = nil }
-                )
-            }
             .modifier(
                 CapturePanelSizeSyncModifier(
                     controller: controller,
@@ -444,7 +429,7 @@ struct CapturePanelView: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 guard dragSession == nil else { return }
-                controller.lightboxImage = image
+                controller.openImagePreview(for: image)
             }
             .help("点击查看大图（水平拖拽可调整顺序）")
             .gesture(

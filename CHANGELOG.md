@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 升级主悬浮窗图片预览体验为**独立可调大小大图预览窗口 + 完整缩放平移交互**（`P3` `ImagePreviewWindow`）：
+  - **`QuickRouteCore` 纯 Swift 状态与窗口布局计算**：
+    - 新增 `ImagePreviewZoomState`、`ImagePreviewWindowMetrics`、`PreviewSize`、`PreviewOffset` 等纯 Swift、`Sendable` 类型，支持基于屏幕可视区约 `82%` 的自适应窗口尺寸与最小尺寸（`680×520`）计算、适配模式（`.fit`）/ 1:1 实际像素（`.actualSize`）/ 自定义倍率缩放、步进放大/缩小、双击在「适配」与「放大（`100%` / `200%`）」间切换、超视口平移偏移严格边界钳制、以及多图切换与删除后的缩放平移自动重置；
+  - **`QuickRouteApp` 独立预览窗口与交互（`P3`）**：
+    - 移除原受限于 `560px` 浮窗的 `.sheet` 弹窗（`ImageLightboxSheet`），改为独立可拖拽调整大小的浮置 `NSPanel`（`ImagePreviewWindow`），支持在全屏应用上方无缝预览而不触发 Space 切换，关闭后自动将键盘焦点归还至 `CapturePanel` 正文输入区；
+    - 新增高清可缩放画布与顶部/底部工具栏：展示文件名、像素分辨率（`W × H`）、文件大小、多图索引与实时缩放百分比，支持 `+`/`=`/`⌘+`/`⌘=` 放大、`-`/`⌘-` 缩小、`⌘0` 适配、`⌘1` 100% 实际像素、触控板捏合（`MagnifyGesture`）、鼠标滚轮缩放、双击切换、鼠标左键拖拽平移、多图 `←`/`→` 切换、复制（`⌘C`）、删除附件与 `Esc`/`⌘W` 关闭；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/02`–`05`（新增 `TC-PREVIEW-01`..`06` 与 `TC-E2E-09`），并在 `Tests/QuickRouteTests` 新增 `ImagePreviewZoomStateTests`。
+
 ### Added
 - 升级交互式截图流程为「全屏定格选区微调 + 底部多出口动作栏」（Xnip 风格增强第 1 阶段）：
   - **`QuickRouteCapture` 状态机与几何/导出能力**：

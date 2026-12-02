@@ -61,9 +61,17 @@ final class AppController {
 
     var permissionGuidanceMessage: String?
     var transientToastMessage: String?
-    var lightboxImage: AttachmentImage?
+    var isImagePreviewOpen: Bool = false
+    var imagePreviewState = ImagePreviewZoomState()
     var isQueuePopoverPresented: Bool = false
     var requestedSettingsSelection: SettingsSelection?
+
+    var currentPreviewImage: AttachmentImage? {
+        guard let currentID = imagePreviewState.currentImageID else {
+            return nil
+        }
+        return panelState.images.first(where: { $0.id == currentID })
+    }
 
     var displayPendingRetryCount: Int {
         storedRetryCount
@@ -85,6 +93,7 @@ final class AppController {
     private var bootstrapTask: Task<Void, Never>?
     private var isCapturingScreenshot = false
     private var panelWindow: CapturePanelWindow?
+    private var imagePreviewWindow: ImagePreviewWindow?
     private var settingsWindow: NSWindow?
     private var queueWindow: NSWindow?
     private var onboardingWindow: NSWindow?
@@ -810,6 +819,7 @@ final class AppController {
     func removeImage(id: UUID) {
         let targetURL = panelState.images.first(where: { $0.id == id })?.localURL
         panelState.removeImage(id: id)
+        syncImagePreviewWithPanelImages()
         if let targetURL {
             cleanupUnreferencedTempFileAsync(targetURL)
         }
@@ -818,12 +828,151 @@ final class AppController {
     /// 按拖拽源与目标缩略图 ID 调整浮窗内图片顺序并触发草稿持久化。
     @discardableResult
     func reorderImage(draggingID: UUID, targetID: UUID) -> Bool {
-        panelState.reorderImage(draggingID: draggingID, targetID: targetID)
+        let reordered = panelState.reorderImage(draggingID: draggingID, targetID: targetID)
+        if reordered {
+            syncImagePreviewWithPanelImages()
+        }
+        return reordered
+    }
+
+    // MARK: - Independent Image Preview Window
+
+    func openImagePreview(for image: AttachmentImage) {
+        let orderedIDs = panelState.images.map(\.id)
+        guard orderedIDs.contains(image.id) else {
+            return
+        }
+
+        let initialPixelSize = resolvedPreviewPixelSize(for: image)
+        imagePreviewState = ImagePreviewZoomState(
+            imageIDs: orderedIDs,
+            currentImageID: image.id,
+            imageSize: initialPixelSize,
+            viewportSize: imagePreviewState.viewportSize
+        )
+        isImagePreviewOpen = true
+
+        let window = ensureImagePreviewWindow()
+        window.present(
+            on: panelWindow?.screen,
+            title: previewWindowTitle(for: image)
+        )
+    }
+
+    func closeImagePreview(restorePanelFocus: Bool = true) {
+        guard isImagePreviewOpen || (imagePreviewWindow?.isVisible ?? false) else {
+            return
+        }
+        isImagePreviewOpen = false
+        imagePreviewWindow?.orderOut(nil)
+        imagePreviewState.zoomToFit()
+
+        if restorePanelFocus, let panelWindow, panelWindow.isVisible {
+            panelWindow.orderFrontRegardless()
+            panelWindow.makeKey()
+            panelWindow.focusTextEditor()
+        }
+    }
+
+    func selectPreviousPreviewImage() {
+        guard imagePreviewState.selectPrevious() else { return }
+        if let current = currentPreviewImage {
+            imagePreviewState.updateImageSize(resolvedPreviewPixelSize(for: current))
+            imagePreviewWindow?.updateTitle(previewWindowTitle(for: current))
+        }
+    }
+
+    func selectNextPreviewImage() {
+        guard imagePreviewState.selectNext() else { return }
+        if let current = currentPreviewImage {
+            imagePreviewState.updateImageSize(resolvedPreviewPixelSize(for: current))
+            imagePreviewWindow?.updateTitle(previewWindowTitle(for: current))
+        }
+    }
+
+    func zoomInPreview() {
+        imagePreviewState.zoomIn()
+    }
+
+    func zoomOutPreview() {
+        imagePreviewState.zoomOut()
+    }
+
+    func zoomPreviewToFit() {
+        imagePreviewState.zoomToFit()
+    }
+
+    func zoomPreviewToActualSize() {
+        imagePreviewState.zoomToActualSize()
+    }
+
+    func togglePreviewDoubleClickZoom() {
+        imagePreviewState.toggleDoubleClickZoom()
+    }
+
+    func applyPreviewScrollZoom(factor: Double) {
+        imagePreviewState.applyMagnificationFactor(factor)
+    }
+
+    func applyPreviewMagnification(factor: Double, baseScale: Double) {
+        imagePreviewState.applyMagnificationFactor(factor, from: baseScale)
+    }
+
+    func setPreviewPanOffset(_ offset: PreviewOffset) {
+        imagePreviewState.setPanOffset(offset)
+    }
+
+    func updatePreviewViewportSize(_ size: PreviewSize) {
+        imagePreviewState.updateViewportSize(size)
+    }
+
+    func updatePreviewImageSize(_ size: PreviewSize) {
+        imagePreviewState.updateImageSize(size)
+    }
+
+    func deleteCurrentPreviewImage() {
+        guard let currentID = imagePreviewState.currentImageID else { return }
+        removeImage(id: currentID)
+    }
+
+    func copyCurrentPreviewImage() {
+        guard let image = currentPreviewImage else { return }
+        copyImageToClipboard(image)
+    }
+
+    private func syncImagePreviewWithPanelImages() {
+        guard isImagePreviewOpen else { return }
+        let previousID = imagePreviewState.currentImageID
+        let nextID = imagePreviewState.syncImages(panelState.images.map(\.id))
+        guard let nextID, let nextImage = panelState.images.first(where: { $0.id == nextID }) else {
+            closeImagePreview(restorePanelFocus: panelWindow?.isVisible ?? false)
+            return
+        }
+        if previousID != nextID {
+            imagePreviewState.updateImageSize(resolvedPreviewPixelSize(for: nextImage))
+        }
+        imagePreviewWindow?.updateTitle(previewWindowTitle(for: nextImage))
+    }
+
+    private func previewWindowTitle(for image: AttachmentImage) -> String {
+        let filename = resolvedDisplayURL(for: image).lastPathComponent
+        if let idx = imagePreviewState.currentIndex, imagePreviewState.imageCount > 1 {
+            return "\(filename) (\(idx + 1)/\(imagePreviewState.imageCount))"
+        }
+        return filename
+    }
+
+    private func resolvedPreviewPixelSize(for image: AttachmentImage) -> PreviewSize {
+        let url = resolvedDisplayURL(for: image)
+        guard let nsImage = NSImage(contentsOf: url) else {
+            return .zero
+        }
+        return ImagePreviewView.extractPixelSize(from: nsImage)
     }
 
     func handleEscapeInPanel() {
-        if lightboxImage != nil {
-            lightboxImage = nil
+        if isImagePreviewOpen {
+            closeImagePreview(restorePanelFocus: true)
             return
         }
 
@@ -1214,6 +1363,7 @@ final class AppController {
                 continue
             }
         }
+        syncImagePreviewWithPanelImages()
     }
 
     private func showAndFocusPanel(forceNewSession: Bool) {
@@ -1249,7 +1399,7 @@ final class AppController {
     }
 
     private func hidePanelWindow() {
-        lightboxImage = nil
+        closeImagePreview(restorePanelFocus: false)
         isQueuePopoverPresented = false
         panelWindow?.orderOut(nil)
     }
@@ -1293,16 +1443,63 @@ final class AppController {
             },
             isLightboxOpen: { [weak self] in
                 guard let self else { return false }
-                return self.lightboxImage != nil || self.isQueuePopoverPresented
+                return self.isImagePreviewOpen || self.isQueuePopoverPresented
             },
             onCloseLightbox: { [weak self] in
-                if self?.lightboxImage != nil {
-                    self?.lightboxImage = nil
+                if self?.isImagePreviewOpen == true {
+                    self?.closeImagePreview(restorePanelFocus: true)
                 } else {
                     self?.isQueuePopoverPresented = false
                 }
             }
         )
+    }
+
+    private func ensureImagePreviewWindow() -> ImagePreviewWindow {
+        let actions = ImagePreviewWindow.KeyActions(
+            onClose: { [weak self] in
+                self?.closeImagePreview(restorePanelFocus: true)
+            },
+            onPreviousImage: { [weak self] in
+                self?.selectPreviousPreviewImage()
+            },
+            onNextImage: { [weak self] in
+                self?.selectNextPreviewImage()
+            },
+            onZoomIn: { [weak self] in
+                self?.zoomInPreview()
+            },
+            onZoomOut: { [weak self] in
+                self?.zoomOutPreview()
+            },
+            onZoomToFit: { [weak self] in
+                self?.zoomPreviewToFit()
+            },
+            onZoomToActualSize: { [weak self] in
+                self?.zoomPreviewToActualSize()
+            },
+            onScrollZoom: { [weak self] factor in
+                self?.applyPreviewScrollZoom(factor: factor)
+            },
+            onCopyImage: { [weak self] in
+                self?.copyCurrentPreviewImage()
+            },
+            onDeleteImage: { [weak self] in
+                self?.deleteCurrentPreviewImage()
+            }
+        )
+
+        if let existing = imagePreviewWindow {
+            existing.updateActions(actions)
+            return existing
+        }
+
+        let window = ImagePreviewWindow(
+            rootView: ImagePreviewView(controller: self),
+            keyActions: actions
+        )
+        self.imagePreviewWindow = window
+        return window
     }
 
     private func ensureSettingsWindow() -> NSWindow {
