@@ -13,6 +13,7 @@ final class ScreenshotOverlayController {
     private var exportService: ScreenshotExportService?
     private var continuation: CheckedContinuation<InteractiveScreenshotOutcome, Error>?
     private var isPresentingSavePanel = false
+    private var onShadowPreferenceChanged: ((Bool) -> Void)?
 
     var isActive: Bool {
         continuation != nil
@@ -21,21 +22,34 @@ final class ScreenshotOverlayController {
     /// 启动一次多屏交互式定格截图会话并异步返回用户最终选择的结果。
     func startSession(
         using capturer: any ScreenFrameCapturing,
-        exportService: ScreenshotExportService
+        windowListProvider: any WindowListProviding = CGWindowListProvider(),
+        exportService: ScreenshotExportService,
+        initialWindowShadowEnabled: Bool = true,
+        onShadowPreferenceChanged: ((Bool) -> Void)? = nil
     ) async throws -> InteractiveScreenshotOutcome {
         guard continuation == nil else {
             return .cancelled
         }
 
-        let frames = try await capturer.captureAllDisplays(
-            excludingProcessID: Int32(ProcessInfo.processInfo.processIdentifier)
+        let currentPID = Int32(ProcessInfo.processInfo.processIdentifier)
+        let frames = try await capturer.captureAllDisplays(excludingProcessID: currentPID)
+        let visibleWindows = windowListProvider.visibleWindows(excludingProcessID: currentPID)
+        let snapResolver = WindowSnapResolver(
+            frames: frames,
+            windows: visibleWindows,
+            excludingProcessID: currentPID
         )
         let descriptors = frames.map(\.displayDescriptor)
-        let initialState = ScreenshotSessionState(displays: descriptors)
+        let initialState = ScreenshotSessionState(
+            displays: descriptors,
+            snapResolver: snapResolver,
+            initialWindowShadowEnabled: initialWindowShadowEnabled
+        )
 
         self.framesByDisplayID = Dictionary(uniqueKeysWithValues: frames.map { ($0.displayID, $0) })
         self.exportService = exportService
         self.session = initialState
+        self.onShadowPreferenceChanged = onShadowPreferenceChanged
 
         return try await withCheckedThrowingContinuation { cont in
             self.continuation = cont
@@ -50,6 +64,12 @@ final class ScreenshotOverlayController {
         initialState: ScreenshotSessionState
     ) {
         let callbacks = ScreenshotOverlayCanvasView.Callbacks(
+            onMouseMoved: { [weak self] displayID, point in
+                self?.handleMouseMoved(displayID: displayID, at: point)
+            },
+            onMouseExited: { [weak self] displayID in
+                self?.handleMouseExited(displayID: displayID)
+            },
             onBeginSelection: { [weak self] displayID, point in
                 self?.handleBeginSelection(displayID: displayID, at: point)
             },
@@ -67,6 +87,9 @@ final class ScreenshotOverlayController {
             },
             onDoubleClickCommit: { [weak self] in
                 self?.handleCommit(.sendToCapturePanel)
+            },
+            onToggleShadow: { [weak self] in
+                self?.handleToggleShadow()
             },
             onCancel: { [weak self] in
                 self?.handleCancel()
@@ -124,7 +147,21 @@ final class ScreenshotOverlayController {
         let primaryWindow = keyTargetWindow ?? createdWindows.values.first
         primaryWindow?.makeKeyAndOrderFront(nil)
         primaryWindow?.makeFirstResponder(primaryWindow?.canvasView)
-        NSCursor.crosshair.set()
+
+        if let primaryWindow, var updatedSession = session {
+            let windowPoint = primaryWindow.convertPoint(fromScreen: mouseLocation)
+            let localPoint = primaryWindow.canvasView.convert(windowPoint, from: nil)
+            updatedSession.updateHover(displayID: primaryWindow.displayID, at: ScreenshotPoint(localPoint))
+            self.session = updatedSession
+            broadcastSessionUpdate()
+            if updatedSession.hoverPreviewTarget?.displayID == primaryWindow.displayID {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.crosshair.set()
+            }
+        } else {
+            NSCursor.crosshair.set()
+        }
     }
 
     private func broadcastSessionUpdate() {
@@ -135,6 +172,42 @@ final class ScreenshotOverlayController {
     }
 
     // MARK: - Interaction Handlers
+
+    private func handleMouseMoved(displayID: UInt32, at point: ScreenshotPoint) {
+        guard !isPresentingSavePanel, var session, session.phase == .idle else {
+            return
+        }
+        let previousHover = session.hoveredWindow
+        session.updateHover(displayID: displayID, at: point)
+        guard session.hoveredWindow != previousHover else {
+            return
+        }
+        self.session = session
+        broadcastSessionUpdate()
+    }
+
+    private func handleMouseExited(displayID: UInt32) {
+        guard !isPresentingSavePanel,
+              var session,
+              session.phase == .idle,
+              session.hoveredWindow?.displayID == displayID else {
+            return
+        }
+        session.clearHover()
+        self.session = session
+        broadcastSessionUpdate()
+    }
+
+    private func handleToggleShadow() {
+        guard !isPresentingSavePanel, var session, session.canToggleWindowShadow else {
+            return
+        }
+        session.toggleWindowShadow()
+        let nextEnabled = session.isWindowShadowEnabled
+        self.session = session
+        onShadowPreferenceChanged?(nextEnabled)
+        broadcastSessionUpdate()
+    }
 
     private func handleBeginSelection(displayID: UInt32, at point: ScreenshotPoint) {
         guard !isPresentingSavePanel, var session else { return }
@@ -217,11 +290,14 @@ final class ScreenshotOverlayController {
             return
         }
 
+        let shadowStyle = currentSession.activeShadowStyle
+
         switch action {
         case .saveToFile:
             presentSavePanelAndExport(
                 frame: frame,
                 selection: selection,
+                shadowStyle: shadowStyle,
                 exportService: exportService
             )
 
@@ -229,7 +305,11 @@ final class ScreenshotOverlayController {
             guard currentSession.commit(action: .copyToClipboard) else { return }
             self.session = currentSession
             do {
-                let outcome = try exportService.exportToClipboard(from: frame, selection: selection)
+                let outcome = try exportService.exportToClipboard(
+                    from: frame,
+                    selection: selection,
+                    shadowStyle: shadowStyle
+                )
                 finish(with: .success(outcome))
             } catch {
                 finish(with: .failure(error))
@@ -241,7 +321,11 @@ final class ScreenshotOverlayController {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 do {
-                    let outcome = try await exportService.exportToCapturePanel(from: frame, selection: selection)
+                    let outcome = try await exportService.exportToCapturePanel(
+                        from: frame,
+                        selection: selection,
+                        shadowStyle: shadowStyle
+                    )
                     self.finish(with: .success(outcome))
                 } catch {
                     self.finish(with: .failure(error))
@@ -253,6 +337,7 @@ final class ScreenshotOverlayController {
     private func presentSavePanelAndExport(
         frame: CapturedDisplayFrame,
         selection: SelectionRect,
+        shadowStyle: ScreenshotShadowStyle?,
         exportService: ScreenshotExportService
     ) {
         isPresentingSavePanel = true
@@ -294,7 +379,8 @@ final class ScreenshotOverlayController {
             let outcome = try exportService.exportToFile(
                 from: frame,
                 selection: selection,
-                destinationURL: destinationURL
+                destinationURL: destinationURL,
+                shadowStyle: shadowStyle
             )
             finish(with: .success(outcome))
         } catch {
@@ -315,6 +401,7 @@ final class ScreenshotOverlayController {
         session = nil
         exportService = nil
         isPresentingSavePanel = false
+        onShadowPreferenceChanged = nil
         NSCursor.arrow.set()
 
         cont?.resume(with: result)

@@ -633,6 +633,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// 用户手动拖拽调整的悬浮窗输入框偏好高度（`nil` 表示随文本自动撑开）。
     public var preferredEditorHeight: Double?
 
+    /// 窗口吸附截图是否默认附加柔和阴影（默认 `true`）。
+    public var screenshotWindowShadowEnabled: Bool
+
     /// 全局外部图床配置（Cloudflare R2）。
     public var mediaHosting: MediaHostingSettings
 
@@ -645,6 +648,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case lastPublicSelectedIDs
         case hasCompletedOnboarding
         case preferredEditorHeight
+        case screenshotWindowShadowEnabled
         case mediaHosting
     }
 
@@ -658,6 +662,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastPublicSelectedIDs: [UUID] = [],
         hasCompletedOnboarding: Bool = false,
         preferredEditorHeight: Double? = nil,
+        screenshotWindowShadowEnabled: Bool = true,
         mediaHosting: MediaHostingSettings = MediaHostingSettings()
     ) {
         self.launchAtLogin = launchAtLogin
@@ -668,6 +673,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastPublicSelectedIDs = lastPublicSelectedIDs
         self.hasCompletedOnboarding = hasCompletedOnboarding
         self.preferredEditorHeight = preferredEditorHeight
+        self.screenshotWindowShadowEnabled = screenshotWindowShadowEnabled
         self.mediaHosting = mediaHosting
     }
 
@@ -682,6 +688,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastPublicSelectedIDs = try container.decodeIfPresent([UUID].self, forKey: .lastPublicSelectedIDs) ?? []
         self.hasCompletedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedOnboarding) ?? false
         self.preferredEditorHeight = try container.decodeIfPresent(Double.self, forKey: .preferredEditorHeight)
+        self.screenshotWindowShadowEnabled = try container.decodeIfPresent(
+            Bool.self,
+            forKey: .screenshotWindowShadowEnabled
+        ) ?? true
         self.mediaHosting = try container.decodeIfPresent(MediaHostingSettings.self, forKey: .mediaHosting)
             ?? MediaHostingSettings()
     }

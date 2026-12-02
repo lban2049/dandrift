@@ -272,38 +272,112 @@ public enum ScreenshotInteractionMode: Equatable, Sendable {
     case resizing(handle: ResizeHandle, initialSelection: SelectionRect)
 }
 
+/// 窗口截图圆角与 macOS 风格投影合成参数（逻辑点为单位，导出时按显示器缩放倍率等比换算）。
+public struct ScreenshotShadowStyle: Equatable, Hashable, Sendable {
+    /// macOS 默认窗口阴影预设（四周 `32pt` 透明留白 + `10pt` 圆角 + 柔和投影）。
+    public static let macOSDefault = ScreenshotShadowStyle(
+        padding: 32,
+        cornerRadius: 10,
+        shadowBlurRadius: 16,
+        shadowOffsetY: 6,
+        shadowOpacity: 0.38
+    )
+
+    public let padding: Double
+    public let cornerRadius: Double
+    public let shadowBlurRadius: Double
+    public let shadowOffsetY: Double
+    public let shadowOpacity: Double
+
+    /// 创建窗口阴影渲染样式。
+    public init(
+        padding: Double,
+        cornerRadius: Double,
+        shadowBlurRadius: Double,
+        shadowOffsetY: Double,
+        shadowOpacity: Double
+    ) {
+        self.padding = padding.isFinite ? max(0, padding) : 0
+        self.cornerRadius = cornerRadius.isFinite ? max(0, cornerRadius) : 0
+        self.shadowBlurRadius = shadowBlurRadius.isFinite ? max(0, shadowBlurRadius) : 0
+        self.shadowOffsetY = shadowOffsetY.isFinite ? shadowOffsetY : 0
+        self.shadowOpacity = shadowOpacity.isFinite ? min(max(0, shadowOpacity), 1) : 0
+    }
+
+    /// 计算在指定内容像素尺寸与缩放倍率下合成阴影后的最终画布像素尺寸。
+    public func canvasPixelSize(
+        for contentPixelSize: ScreenshotPixelSize,
+        backingScaleFactor: Double
+    ) -> ScreenshotPixelSize {
+        let safeScale = (backingScaleFactor.isFinite && backingScaleFactor > 0) ? backingScaleFactor : 1.0
+        let paddingPx = max(0, Int((padding * safeScale).rounded()))
+        return ScreenshotPixelSize(
+            width: contentPixelSize.width + paddingPx * 2,
+            height: contentPixelSize.height + paddingPx * 2
+        )
+    }
+}
+
 /// 纯 Swift、`Sendable` 的交互式截图会话状态机。
 ///
 /// 负责管理：
 /// - 阶段流转（`idle` → `selecting` → `adjusting` → `committed` / `cancelled`）；
+/// - 悬停窗口自动吸附、单击锁定整窗、拖拽超出阈值自动脱离转为自由框选；
+/// - 完整窗口吸附时的可选阴影状态管理；
 /// - 8 控制点（四角 + 四边）对边锚定缩放与最小尺寸保护；
 /// - 选区内部拖拽平移与当前显示器边界钳制；
 /// - 多显示器下各屏幕独立 `backingScaleFactor` 像素尺寸计算。
 public struct ScreenshotSessionState: Equatable, Sendable {
     /// 默认最小有效选区边长（pt），用于过滤意外单击。
     public static let defaultMinimumSelectionSize: Double = 4.0
+    /// 默认脱离窗口吸附进入自由框选的拖拽位移阈值（pt）。
+    public static let defaultDragThreshold: Double = 4.0
 
     public private(set) var phase: ScreenshotSessionPhase
     public private(set) var activeDisplayID: UInt32?
     public private(set) var selection: SelectionRect?
     public private(set) var interaction: ScreenshotInteractionMode
+    public private(set) var hoveredWindow: WindowSnapTarget?
+    public private(set) var pendingSnapWindow: WindowSnapTarget?
+    public private(set) var snappedWindow: WindowSnapTarget?
+    public private(set) var isWindowSnapIntact: Bool
+    public private(set) var isWindowShadowEnabled: Bool
     public let displays: [UInt32: ScreenshotDisplayDescriptor]
     public let minimumSelectionSize: Double
+    public let snapResolver: WindowSnapResolver
+    public let dragThreshold: Double
+    public let shadowStyle: ScreenshotShadowStyle
 
     /// 创建交互式截图会话状态机。
     /// - Parameters:
     ///   - displays: 当前全部活跃显示器描述符。
     ///   - minimumSelectionSize: 有效选区的最小宽高（pt）。
+    ///   - snapResolver: 可选窗口自动吸附解析器（默认空解析器，仅纯区域框选）。
+    ///   - dragThreshold: 按下后脱离窗口吸附转为自由框选的最小位移阈值（pt）。
+    ///   - initialWindowShadowEnabled: 窗口阴影默认开关状态。
+    ///   - shadowStyle: 窗口阴影样式参数。
     public init(
         displays: [ScreenshotDisplayDescriptor],
-        minimumSelectionSize: Double = ScreenshotSessionState.defaultMinimumSelectionSize
+        minimumSelectionSize: Double = ScreenshotSessionState.defaultMinimumSelectionSize,
+        snapResolver: WindowSnapResolver = .empty,
+        dragThreshold: Double = ScreenshotSessionState.defaultDragThreshold,
+        initialWindowShadowEnabled: Bool = true,
+        shadowStyle: ScreenshotShadowStyle = .macOSDefault
     ) {
         self.phase = .idle
         self.activeDisplayID = nil
         self.selection = nil
         self.interaction = .none
+        self.hoveredWindow = nil
+        self.pendingSnapWindow = nil
+        self.snappedWindow = nil
+        self.isWindowSnapIntact = false
+        self.isWindowShadowEnabled = initialWindowShadowEnabled
         self.displays = Dictionary(uniqueKeysWithValues: displays.map { ($0.id, $0) })
         self.minimumSelectionSize = max(1.0, minimumSelectionSize.isFinite ? minimumSelectionSize : Self.defaultMinimumSelectionSize)
+        self.snapResolver = snapResolver
+        self.dragThreshold = max(1.0, dragThreshold.isFinite ? dragThreshold : Self.defaultDragThreshold)
+        self.shadowStyle = shadowStyle
     }
 
     /// 当前正在框选/微调的显示器元数据。
@@ -318,12 +392,71 @@ public struct ScreenshotSessionState: Equatable, Sendable {
         return selection.pixelSize(backingScaleFactor: display.backingScaleFactor)
     }
 
+    /// 当前悬停预选阶段（含按下后尚未超出拖拽阈值的瞬间）高亮展示的目标窗口。
+    public var hoverPreviewTarget: WindowSnapTarget? {
+        switch phase {
+        case .idle:
+            return hoveredWindow
+        case .selecting:
+            return pendingSnapWindow
+        case .adjusting, .committed, .cancelled:
+            return nil
+        }
+    }
+
+    /// 当前悬停目标窗口在所在显示器缩放倍率下的物理像素尺寸。
+    public var hoverPreviewPixelSize: ScreenshotPixelSize? {
+        guard let target = hoverPreviewTarget, let display = displays[target.displayID] else {
+            return nil
+        }
+        return target.bounds.pixelSize(backingScaleFactor: display.backingScaleFactor)
+    }
+
     /// 底部快捷动作栏是否应当可见（仅在 `.adjusting` 且当前未处于拖拽微调动作中显示）。
     public var isToolbarVisible: Bool {
         phase == .adjusting && interaction == .none
     }
 
-    /// 在指定显示器上开始新的区域框选。
+    /// 工具栏是否展示「阴影」开关（仅当选区来自完整窗口吸附且未手动调整破坏窗口边界）。
+    public var canToggleWindowShadow: Bool {
+        phase == .adjusting && isWindowSnapIntact
+    }
+
+    /// 当前导出与实时预览是否应当应用窗口圆角阴影。
+    public var isWindowShadowActive: Bool {
+        isWindowSnapIntact && isWindowShadowEnabled
+    }
+
+    /// 当前生效的阴影样式（未激活时返回 `nil`）。
+    public var activeShadowStyle: ScreenshotShadowStyle? {
+        isWindowShadowActive ? shadowStyle : nil
+    }
+
+    /// 在 `.idle` 悬停阶段更新鼠标所在窗口高亮目标。
+    public mutating func updateHover(displayID: UInt32, at point: ScreenshotPoint) {
+        guard phase == .idle, let display = displays[displayID] else {
+            return
+        }
+        let clamped = SelectionRect.clampPoint(point, to: display.bounds)
+        hoveredWindow = snapResolver.hitTest(at: clamped, on: displayID)
+    }
+
+    /// 清空悬停窗口高亮（例如鼠标离开屏幕画布时）。
+    public mutating func clearHover() {
+        hoveredWindow = nil
+    }
+
+    /// 设置窗口阴影开关状态。
+    public mutating func setWindowShadowEnabled(_ enabled: Bool) {
+        isWindowShadowEnabled = enabled
+    }
+
+    /// 切换窗口阴影开关状态。
+    public mutating func toggleWindowShadow() {
+        isWindowShadowEnabled.toggle()
+    }
+
+    /// 在指定显示器上开始新的区域框选（同时记录按下位置的候选窗口，未拖动即释放则直接吸附）。
     public mutating func beginSelection(displayID: UInt32, at point: ScreenshotPoint) {
         guard (phase == .idle || phase == .adjusting),
               let display = displays[displayID] else {
@@ -334,9 +467,13 @@ public struct ScreenshotSessionState: Equatable, Sendable {
         activeDisplayID = displayID
         interaction = .drawing(anchor: clamped)
         selection = SelectionRect(x: clamped.x, y: clamped.y, width: 0, height: 0)
+        hoveredWindow = nil
+        snappedWindow = nil
+        isWindowSnapIntact = false
+        pendingSnapWindow = snapResolver.hitTest(at: clamped, on: displayID)
     }
 
-    /// 拖拽更新正在框选的区域。
+    /// 拖拽更新正在框选的区域；一旦位移达到 `dragThreshold` 自动脱离窗口吸附转为自由框选。
     public mutating func updateSelection(to point: ScreenshotPoint) {
         guard phase == .selecting,
               case let .drawing(anchor) = interaction,
@@ -344,21 +481,41 @@ public struct ScreenshotSessionState: Equatable, Sendable {
             return
         }
         let clamped = SelectionRect.clampPoint(point, to: display.bounds)
+        if hypot(clamped.x - anchor.x, clamped.y - anchor.y) >= dragThreshold {
+            pendingSnapWindow = nil
+        }
         selection = SelectionRect.normalized(from: anchor, to: clamped)
     }
 
-    /// 结束初始框选：有效选区进入 `.adjusting`，过小的误点击自动退回 `.idle`。
+    /// 结束初始框选：若仍在窗口点击阈值内则锁定吸附窗口，否则校验自由选区进入 `.adjusting` 或退回 `.idle`。
     public mutating func finishSelection() {
         guard phase == .selecting else { return }
+        if let pending = pendingSnapWindow,
+           pending.bounds.width >= minimumSelectionSize,
+           pending.bounds.height >= minimumSelectionSize {
+            selection = pending.bounds
+            snappedWindow = pending
+            isWindowSnapIntact = true
+            pendingSnapWindow = nil
+            phase = .adjusting
+            interaction = .none
+            return
+        }
+
+        pendingSnapWindow = nil
         if let selection,
            selection.width >= minimumSelectionSize,
            selection.height >= minimumSelectionSize {
+            snappedWindow = nil
+            isWindowSnapIntact = false
             phase = .adjusting
             interaction = .none
         } else {
             phase = .idle
             activeDisplayID = nil
             selection = nil
+            snappedWindow = nil
+            isWindowSnapIntact = false
             interaction = .none
         }
     }
@@ -425,7 +582,11 @@ public struct ScreenshotSessionState: Equatable, Sendable {
 
         let desiredDX = (point.x - offsetX) - currentSelection.x
         let desiredDY = (point.y - offsetY) - currentSelection.y
-        selection = currentSelection.translated(dx: desiredDX, dy: desiredDY, clampedTo: display.bounds)
+        let nextSelection = currentSelection.translated(dx: desiredDX, dy: desiredDY, clampedTo: display.bounds)
+        selection = nextSelection
+        if nextSelection != snappedWindow?.bounds {
+            isWindowSnapIntact = false
+        }
     }
 
     /// 开始通过指定控制点拖拽缩放选区。
@@ -472,7 +633,11 @@ public struct ScreenshotSessionState: Equatable, Sendable {
             width: max(minEdge, nextMaxX - nextMinX),
             height: max(minEdge, nextMaxY - nextMinY)
         )
-        selection = resized.clamped(to: display.bounds)
+        let clampedSelection = resized.clamped(to: display.bounds)
+        selection = clampedSelection
+        if clampedSelection != snappedWindow?.bounds {
+            isWindowSnapIntact = false
+        }
     }
 
     /// 结束当前拖拽/微调交互（若处于 `.selecting` 则同步校验进入 `.adjusting`）。
@@ -505,6 +670,8 @@ public struct ScreenshotSessionState: Equatable, Sendable {
     public mutating func cancel() {
         guard case .committed = phase else {
             interaction = .none
+            hoveredWindow = nil
+            pendingSnapWindow = nil
             phase = .cancelled
             return
         }

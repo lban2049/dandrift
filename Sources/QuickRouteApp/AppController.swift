@@ -38,6 +38,7 @@ final class AppController {
     let httpTransport: URLSessionHTTPTransport
     let screenshotService: ScreenshotService
     let screenFrameCapturer: any ScreenFrameCapturing
+    let windowListProvider: any WindowListProviding
     let screenshotExportService: ScreenshotExportService
     let clipboardService: ClipboardService
     let workspaceOpener: SystemWorkspaceOpener
@@ -162,6 +163,7 @@ final class AppController {
         self.httpTransport = httpTransport
         self.screenshotService = ScreenshotService(tempMediaStore: tempMediaStore)
         self.screenFrameCapturer = ScreenCaptureKitFrameCapturer()
+        self.windowListProvider = CGWindowListProvider()
         self.screenshotExportService = ScreenshotExportService(
             tempMediaStore: tempMediaStore,
             clipboardService: clipboardService
@@ -405,6 +407,15 @@ final class AppController {
                 isMediaHostConfigured: isMediaHostConfigured
             )
         }
+        persistSettingsAsync(updated)
+    }
+
+    /// 更新窗口吸附截图默认阴影开关并持久化，不重置正在编辑中的捕捉浮窗草稿。
+    func updateScreenshotWindowShadowEnabled(_ enabled: Bool) {
+        guard appSettings.screenshotWindowShadowEnabled != enabled else { return }
+        var updated = appSettings
+        updated.screenshotWindowShadowEnabled = enabled
+        appSettings = updated
         persistSettingsAsync(updated)
     }
 
@@ -1285,7 +1296,12 @@ final class AppController {
         do {
             let outcome = try await screenshotOverlayController.startSession(
                 using: screenFrameCapturer,
-                exportService: screenshotExportService
+                windowListProvider: windowListProvider,
+                exportService: screenshotExportService,
+                initialWindowShadowEnabled: appSettings.screenshotWindowShadowEnabled,
+                onShadowPreferenceChanged: { [weak self] enabled in
+                    self?.updateScreenshotWindowShadowEnabled(enabled)
+                }
             )
             switch outcome {
             case let .sendToCapturePanel(image):

@@ -497,6 +497,25 @@ struct SettingsView: View {
                         .toggleStyle(.switch)
                         .labelsHidden()
                     }
+
+                    SettingsCardDivider()
+
+                    SettingsRow(
+                        title: "窗口吸附截图默认附加柔和阴影",
+                        subtitle: "单击选中窗口且未手动调框时自动合成圆角与投影，可在截图底部栏临时切换"
+                    ) {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { controller.appSettings.screenshotWindowShadowEnabled },
+                                set: { newValue in
+                                    controller.updateScreenshotWindowShadowEnabled(newValue)
+                                }
+                            )
+                        )
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                    }
                 }
             }
             .padding(24)

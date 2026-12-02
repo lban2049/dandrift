@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 新增交互式定格截图**窗口自动吸附**与**可选窗口柔和阴影**（Xnip 风格增强第 4 阶段）：
+  - **`QuickRouteCapture` 窗口采集与阴影合成能力**：
+    - 新增 `WindowSnapResolver`、`CapturableWindowInfo`、`WindowSnapTarget`、`WindowListProviding` 协议及默认 `CGWindowListProvider` 实现，按屏幕 Z-order（从前到后）采集可见应用窗口，自动过滤自身定格浮层、隐藏/最小化窗口、零宽高或过小辅助窗口、非标准层级窗口与跨屏外部区域，并支持 AppKit/Quartz 多显示器坐标系转换与窗口跨屏边界裁剪；
+    - 扩展 `ScreenshotSessionState` 支持悬停窗口高亮预览（`updateHover`）、单击锁定整窗（位移 `< dragThreshold`）、按下拖拽超阈值无缝脱离吸附转为自由框选、以及 8 控制点缩放/平移破坏窗口边界后自动追踪完整吸附状态（`isWindowSnapIntact`）；
+    - 新增 `ScreenshotShadowStyle` 并扩展 `ScreenshotExportService`（`cropImage` / `exportToCapturePanel` / `exportToClipboard` / `exportToFile`），开启阴影时基于透明 `CGContext`、`beginTransparencyLayer` 与圆角裁切合成柔和 macOS 风格投影，关闭时输出紧凑无边距裁切图；
+  - **`QuickRouteCore` 与 `QuickRouteApp` 浮层交互与偏好同步**：
+    - `AppSettings` 新增向后兼容字段 `screenshotWindowShadowEnabled`（默认 `true`），并在设置页「通用与快捷键 → 防误发与媒体策略」提供默认开关；
+    - `ScreenshotOverlayCanvasView` / `ScreenshotOverlayController` 在悬停阶段实时高亮最顶层命中窗口并展示 `W × H` 像素尺寸徽标，进入完整窗口吸附微调态时实时预览圆角与柔和外投影；
+    - `ScreenshotToolbarView` 保留左侧标注扩展槽位清晰隔离，在完整窗口吸附时展示轻量「阴影」开关胶囊并同步记忆偏好，确保发送到分发页、仅复制到剪贴板、保存到本地三种出口一致生效；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/01`–`05`（更新 `US-12`、`P7` 规格与 `TC-E2E-02`，新增 `TC-CAP-08`..`11`），并在 `Tests/QuickRouteTests` 新增 `ScreenshotWindowSnapTests` 与更新 `ScreenshotSessionStateTests`、`ScreenshotExportServiceTests`、`CapturePayloadTests`。
+
 ### Changed
 - 升级主悬浮窗图片预览体验为**独立可调大小大图预览窗口 + 完整缩放平移交互**（`P3` `ImagePreviewWindow`）：
   - **`QuickRouteCore` 纯 Swift 状态与窗口布局计算**：

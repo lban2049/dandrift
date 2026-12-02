@@ -1,9 +1,12 @@
 import QuickRouteCapture
 import SwiftUI
 
-/// 截图选区底部悬浮动作栏：右侧提供多出口快捷操作，左侧预留未来标注工具扩展槽位。
+/// 截图选区底部悬浮动作栏：右侧提供多出口快捷操作，左侧预留未来标注工具扩展槽位，并在完整窗口吸附时提供阴影开关。
 struct ScreenshotToolbarView<AnnotationSlot: View>: View {
     let hasAnnotationTools: Bool
+    let showShadowToggle: Bool
+    let isShadowEnabled: Bool
+    let onToggleShadow: (() -> Void)?
     let onCancel: () -> Void
     let onSave: () -> Void
     let onCopy: () -> Void
@@ -13,6 +16,7 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
     @State private var hoveredButton: ToolbarButton?
 
     private enum ToolbarButton {
+        case shadow
         case cancel
         case save
         case copy
@@ -21,6 +25,9 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
 
     init(
         hasAnnotationTools: Bool = false,
+        showShadowToggle: Bool = false,
+        isShadowEnabled: Bool = true,
+        onToggleShadow: (() -> Void)? = nil,
         onCancel: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onCopy: @escaping () -> Void,
@@ -28,6 +35,9 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
         @ViewBuilder annotationSlot: @escaping () -> AnnotationSlot
     ) {
         self.hasAnnotationTools = hasAnnotationTools
+        self.showShadowToggle = showShadowToggle
+        self.isShadowEnabled = isShadowEnabled
+        self.onToggleShadow = onToggleShadow
         self.onCancel = onCancel
         self.onSave = onSave
         self.onCopy = onCopy
@@ -39,6 +49,15 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
         HStack(spacing: 6) {
             if hasAnnotationTools {
                 annotationSlot()
+
+                Divider()
+                    .frame(height: 18)
+                    .opacity(0.35)
+                    .padding(.horizontal, 2)
+            }
+
+            if showShadowToggle {
+                shadowToggleButton
 
                 Divider()
                     .frame(height: 18)
@@ -167,10 +186,47 @@ struct ScreenshotToolbarView<AnnotationSlot: View>: View {
         .onHover { hoveredButton = $0 ? id : (hoveredButton == id ? nil : hoveredButton) }
         .help(helpText)
     }
+
+    private var shadowToggleButton: some View {
+        Button {
+            onToggleShadow?()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isShadowEnabled ? "square.filled.on.square" : "square.on.square")
+                    .font(.system(size: 11.5, weight: .medium))
+                Text("阴影")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(isShadowEnabled ? Color.accentColor : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isShadowEnabled
+                            ? Color.accentColor.opacity(hoveredButton == .shadow ? 0.22 : 0.14)
+                            : (hoveredButton == .shadow ? Color.primary.opacity(0.11) : Color.primary.opacity(0.04))
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(
+                        isShadowEnabled ? Color.accentColor.opacity(0.45) : Color.clear,
+                        lineWidth: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .onHover { hoveredButton = $0 ? .shadow : (hoveredButton == .shadow ? nil : hoveredButton) }
+        .help(isShadowEnabled ? "窗口柔和阴影已开启（点击关闭）" : "窗口柔和阴影已关闭（点击开启）")
+    }
 }
 
 extension ScreenshotToolbarView where AnnotationSlot == EmptyView {
     init(
+        showShadowToggle: Bool = false,
+        isShadowEnabled: Bool = true,
+        onToggleShadow: (() -> Void)? = nil,
         onCancel: @escaping () -> Void,
         onSave: @escaping () -> Void,
         onCopy: @escaping () -> Void,
@@ -178,6 +234,9 @@ extension ScreenshotToolbarView where AnnotationSlot == EmptyView {
     ) {
         self.init(
             hasAnnotationTools: false,
+            showShadowToggle: showShadowToggle,
+            isShadowEnabled: isShadowEnabled,
+            onToggleShadow: onToggleShadow,
             onCancel: onCancel,
             onSave: onSave,
             onCopy: onCopy,

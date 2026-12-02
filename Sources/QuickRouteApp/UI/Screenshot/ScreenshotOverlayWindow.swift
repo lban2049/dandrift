@@ -95,12 +95,15 @@ final class ScreenshotOverlayWindow: NSWindow {
 @MainActor
 final class ScreenshotOverlayCanvasView: NSView {
     struct Callbacks {
+        var onMouseMoved: (UInt32, ScreenshotPoint) -> Void
+        var onMouseExited: (UInt32) -> Void
         var onBeginSelection: (UInt32, ScreenshotPoint) -> Void
         var onBeginMove: (UInt32, ScreenshotPoint) -> Void
         var onBeginResize: (UInt32, ResizeHandle) -> Void
         var onMouseDragged: (UInt32, ScreenshotPoint) -> Void
         var onMouseUp: (UInt32) -> Void
         var onDoubleClickCommit: () -> Void
+        var onToggleShadow: () -> Void
         var onCancel: () -> Void
         var onSave: () -> Void
         var onCopy: () -> Void
@@ -116,6 +119,7 @@ final class ScreenshotOverlayCanvasView: NSView {
     private let toolbarHostingView: NSHostingView<AnyView>
     private var currentSession: ScreenshotSessionState?
     private var trackingArea: NSTrackingArea?
+    private var renderedShadowToggleState: (show: Bool, enabled: Bool)?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -128,19 +132,35 @@ final class ScreenshotOverlayCanvasView: NSView {
         let logicalNSSize = capturedFrame.logicalSize.cgSize
         self.frozenNSImage = NSImage(cgImage: capturedFrame.image, size: logicalNSSize)
 
-        let toolbarView = ScreenshotToolbarView(
+        let initialToolbar = Self.makeToolbarView(
+            showShadowToggle: false,
+            isShadowEnabled: true,
+            callbacks: callbacks
+        )
+        let hosting = NSHostingView(rootView: AnyView(initialToolbar))
+        hosting.isHidden = true
+        self.toolbarHostingView = hosting
+        self.renderedShadowToggleState = (show: false, enabled: true)
+
+        super.init(frame: NSRect(origin: .zero, size: logicalNSSize))
+        self.wantsLayer = true
+        addSubview(toolbarHostingView)
+    }
+
+    private static func makeToolbarView(
+        showShadowToggle: Bool,
+        isShadowEnabled: Bool,
+        callbacks: Callbacks
+    ) -> ScreenshotToolbarView<EmptyView> {
+        ScreenshotToolbarView(
+            showShadowToggle: showShadowToggle,
+            isShadowEnabled: isShadowEnabled,
+            onToggleShadow: callbacks.onToggleShadow,
             onCancel: callbacks.onCancel,
             onSave: callbacks.onSave,
             onCopy: callbacks.onCopy,
             onSendToCapturePanel: callbacks.onSendToCapturePanel
         )
-        let hosting = NSHostingView(rootView: AnyView(toolbarView))
-        hosting.isHidden = true
-        self.toolbarHostingView = hosting
-
-        super.init(frame: NSRect(origin: .zero, size: logicalNSSize))
-        self.wantsLayer = true
-        addSubview(toolbarHostingView)
     }
 
     @available(*, unavailable)
@@ -161,7 +181,7 @@ final class ScreenshotOverlayCanvasView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -182,6 +202,14 @@ final class ScreenshotOverlayCanvasView: NSView {
             hints: nil
         )
 
+        // 1b. 悬停预选窗口高亮（尚未按下拖拽或处于单击判定阈值内）
+        if let currentSession,
+           let hoverTarget = currentSession.hoverPreviewTarget,
+           hoverTarget.displayID == capturedFrame.displayID {
+            drawHoveredWindowHighlight(hoverTarget, session: currentSession)
+            return
+        }
+
         let activeSelection: SelectionRect? = {
             guard let currentSession,
                   currentSession.activeDisplayID == capturedFrame.displayID,
@@ -192,34 +220,65 @@ final class ScreenshotOverlayCanvasView: NSView {
             return sel
         }()
 
-        // 2. 压暗未选区，高亮透出选区内部
-        NSColor.black.withAlphaComponent(0.42).setFill()
-        if let activeSelection {
-            let maskPath = NSBezierPath(rect: bounds)
-            maskPath.appendRect(activeSelection.cgRect)
-            maskPath.windingRule = .evenOdd
-            maskPath.fill()
-        } else {
+        guard let selection = activeSelection, let session = currentSession else {
+            NSColor.black.withAlphaComponent(0.42).setFill()
             bounds.fill()
             return
         }
 
-        guard let selection = activeSelection, let session = currentSession else {
-            return
-        }
-
         let selRect = selection.cgRect
+        let previewShadowStyle = session.phase == .adjusting ? session.activeShadowStyle : nil
+        let cornerRadius: CGFloat = {
+            guard let previewShadowStyle else { return 0 }
+            return min(CGFloat(previewShadowStyle.cornerRadius), min(selRect.width, selRect.height) / 2.0)
+        }()
+        let selectionPath: NSBezierPath = cornerRadius > 0
+            ? NSBezierPath(roundedRect: selRect, xRadius: cornerRadius, yRadius: cornerRadius)
+            : NSBezierPath(rect: selRect)
+
+        // 2. 压暗未选区，高亮透出选区内部
+        NSColor.black.withAlphaComponent(0.42).setFill()
+        let maskPath = NSBezierPath(rect: bounds)
+        maskPath.append(selectionPath)
+        maskPath.windingRule = .evenOdd
+        maskPath.fill()
+
+        // 2b. 若开启窗口阴影，在选区外侧黑暗蒙层区域实时合成柔和 macOS 外投影预览
+        if let previewShadowStyle {
+            NSGraphicsContext.saveGraphicsState()
+            let outerClip = NSBezierPath(rect: bounds)
+            outerClip.append(selectionPath)
+            outerClip.windingRule = .evenOdd
+            outerClip.addClip()
+
+            if let cgContext = NSGraphicsContext.current?.cgContext {
+                let shadowColor = CGColor(
+                    colorSpace: CGColorSpaceCreateDeviceRGB(),
+                    components: [0, 0, 0, CGFloat(previewShadowStyle.shadowOpacity)]
+                ) ?? CGColor(gray: 0, alpha: CGFloat(previewShadowStyle.shadowOpacity))
+                cgContext.setShadow(
+                    offset: CGSize(width: 0, height: -CGFloat(previewShadowStyle.shadowOffsetY)),
+                    blur: CGFloat(previewShadowStyle.shadowBlurRadius),
+                    color: shadowColor
+                )
+            }
+            NSColor.black.setFill()
+            selectionPath.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
 
         // 3. 绘制高对比度双层选区边框
         NSColor.black.withAlphaComponent(0.35).setStroke()
-        let outerBorder = NSBezierPath(rect: selRect.insetBy(dx: -0.5, dy: -0.5))
+        let outerRect = selRect.insetBy(dx: -0.5, dy: -0.5)
+        let outerBorder = cornerRadius > 0
+            ? NSBezierPath(roundedRect: outerRect, xRadius: cornerRadius + 0.5, yRadius: cornerRadius + 0.5)
+            : NSBezierPath(rect: outerRect)
         outerBorder.lineWidth = 1.0
         outerBorder.stroke()
 
         NSColor.white.withAlphaComponent(0.96).setStroke()
-        let innerBorder = NSBezierPath(rect: selRect)
-        innerBorder.lineWidth = 1.5
-        innerBorder.stroke()
+        selectionPath.lineWidth = 1.5
+        selectionPath.stroke()
 
         // 4. 在微调阶段绘制 8 个控制点（四角 + 四边）
         if session.phase == .adjusting {
@@ -229,6 +288,30 @@ final class ScreenshotOverlayCanvasView: NSView {
         // 5. 绘制选区外侧实时 W × H 像素尺寸徽标
         if let pixelSize = session.activePixelSize {
             drawPixelSizeBadge(text: pixelSize.displayText, for: selection)
+        }
+    }
+
+    private func drawHoveredWindowHighlight(_ target: WindowSnapTarget, session: ScreenshotSessionState) {
+        let hoverRect = target.bounds.cgRect
+
+        NSColor.black.withAlphaComponent(0.42).setFill()
+        let maskPath = NSBezierPath(rect: bounds)
+        maskPath.appendRect(hoverRect)
+        maskPath.windingRule = .evenOdd
+        maskPath.fill()
+
+        NSColor.white.withAlphaComponent(0.85).setStroke()
+        let innerBorder = NSBezierPath(rect: hoverRect.insetBy(dx: 0.5, dy: 0.5))
+        innerBorder.lineWidth = 1.0
+        innerBorder.stroke()
+
+        NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+        let accentBorder = NSBezierPath(rect: hoverRect)
+        accentBorder.lineWidth = 2.5
+        accentBorder.stroke()
+
+        if let pixelSize = session.hoverPreviewPixelSize {
+            drawPixelSizeBadge(text: pixelSize.displayText, for: target.bounds)
         }
     }
 
@@ -296,6 +379,19 @@ final class ScreenshotOverlayCanvasView: NSView {
             return
         }
 
+        let desiredToggleState = (show: session.canToggleWindowShadow, enabled: session.isWindowShadowEnabled)
+        if renderedShadowToggleState?.show != desiredToggleState.show
+            || renderedShadowToggleState?.enabled != desiredToggleState.enabled {
+            toolbarHostingView.rootView = AnyView(
+                Self.makeToolbarView(
+                    showShadowToggle: desiredToggleState.show,
+                    isShadowEnabled: desiredToggleState.enabled,
+                    callbacks: callbacks
+                )
+            )
+            renderedShadowToggleState = desiredToggleState
+        }
+
         toolbarHostingView.layoutSubtreeIfNeeded()
         let fitting = toolbarHostingView.fittingSize
         let resolvedToolbarSize: ScreenshotSize
@@ -318,7 +414,16 @@ final class ScreenshotOverlayCanvasView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if currentSession?.phase == .idle {
+            callbacks.onMouseMoved(capturedFrame.displayID, ScreenshotPoint(point))
+        }
         updateCursor(at: point)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if currentSession?.phase == .idle {
+            callbacks.onMouseExited(capturedFrame.displayID)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -330,7 +435,11 @@ final class ScreenshotOverlayCanvasView: NSView {
 
         switch session.phase {
         case .idle:
-            NSCursor.crosshair.set()
+            if session.hoverPreviewTarget?.displayID == capturedFrame.displayID {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.crosshair.set()
+            }
             callbacks.onBeginSelection(capturedFrame.displayID, screenshotPoint)
 
         case .adjusting:
@@ -358,11 +467,19 @@ final class ScreenshotOverlayCanvasView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         callbacks.onMouseDragged(capturedFrame.displayID, ScreenshotPoint(point))
+        if let session = currentSession,
+           session.phase == .selecting,
+           session.pendingSnapWindow == nil {
+            NSCursor.crosshair.set()
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
         callbacks.onMouseUp(capturedFrame.displayID)
         let point = convert(event.locationInWindow, from: nil)
+        if currentSession?.phase == .idle {
+            callbacks.onMouseMoved(capturedFrame.displayID, ScreenshotPoint(point))
+        }
         updateCursor(at: point)
     }
 
@@ -372,7 +489,21 @@ final class ScreenshotOverlayCanvasView: NSView {
             return
         }
 
-        guard let session = currentSession, session.phase == .adjusting else {
+        guard let session = currentSession else {
+            NSCursor.crosshair.set()
+            return
+        }
+
+        if session.phase == .idle {
+            if session.hoverPreviewTarget?.displayID == capturedFrame.displayID {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.crosshair.set()
+            }
+            return
+        }
+
+        guard session.phase == .adjusting else {
             NSCursor.crosshair.set()
             return
         }

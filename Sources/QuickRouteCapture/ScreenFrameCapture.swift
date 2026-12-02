@@ -198,8 +198,12 @@ public struct ScreenshotExportService: Sendable {
         self.dateProvider = dateProvider
     }
 
-    /// 按逻辑选区与定格帧实际像素比率精确裁剪 `CGImage`。
-    public func cropImage(from frame: CapturedDisplayFrame, selection: SelectionRect) throws -> CGImage {
+    /// 按逻辑选区与定格帧实际像素比率精确裁剪 `CGImage`；传入 `shadowStyle` 时自动合成透明边距、圆角与柔和 macOS 投影。
+    public func cropImage(
+        from frame: CapturedDisplayFrame,
+        selection: SelectionRect,
+        shadowStyle: ScreenshotShadowStyle? = nil
+    ) throws -> CGImage {
         guard !selection.isEmpty,
               frame.logicalSize.width > 0,
               frame.logicalSize.height > 0,
@@ -232,7 +236,85 @@ public struct ScreenshotExportService: Sendable {
         guard let cropped = frame.image.cropping(to: cropRect) else {
             throw AdapterError.encodingError(reason: "裁剪截图像素区域失败。")
         }
-        return cropped
+
+        guard let shadowStyle else {
+            return cropped
+        }
+
+        let effectiveScale = max(1.0, (scaleX + scaleY) / 2.0)
+        return try renderWithWindowShadow(cropped, style: shadowStyle, scale: effectiveScale)
+    }
+
+    private func renderWithWindowShadow(
+        _ cropped: CGImage,
+        style: ScreenshotShadowStyle,
+        scale: Double
+    ) throws -> CGImage {
+        let paddingPx = max(0, Int((style.padding * scale).rounded()))
+        let canvasWidth = cropped.width + paddingPx * 2
+        let canvasHeight = cropped.height + paddingPx * 2
+
+        let rgbColorSpace: CGColorSpace = {
+            if let sourceSpace = cropped.colorSpace, sourceSpace.model == .rgb {
+                return sourceSpace
+            }
+            return CGColorSpaceCreateDeviceRGB()
+        }()
+
+        guard let context = CGContext(
+            data: nil,
+            width: canvasWidth,
+            height: canvasHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: rgbColorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw AdapterError.encodingError(reason: "初始化窗口阴影合成画布失败。")
+        }
+
+        let canvasRect = CGRect(x: 0, y: 0, width: canvasWidth, height: canvasHeight)
+        context.clear(canvasRect)
+
+        let contentRect = CGRect(
+            x: paddingPx,
+            y: paddingPx,
+            width: cropped.width,
+            height: cropped.height
+        )
+        let cornerRadiusPx = min(
+            CGFloat(style.cornerRadius * scale),
+            min(CGFloat(cropped.width), CGFloat(cropped.height)) / 2.0
+        )
+        let roundedPath = CGPath(
+            roundedRect: contentRect,
+            cornerWidth: cornerRadiusPx,
+            cornerHeight: cornerRadiusPx,
+            transform: nil
+        )
+
+        let shadowColor = CGColor(
+            colorSpace: CGColorSpaceCreateDeviceRGB(),
+            components: [0, 0, 0, CGFloat(style.shadowOpacity)]
+        ) ?? CGColor(gray: 0, alpha: CGFloat(style.shadowOpacity))
+
+        context.saveGState()
+        context.setShadow(
+            offset: CGSize(width: 0, height: -CGFloat(style.shadowOffsetY * scale)),
+            blur: CGFloat(style.shadowBlurRadius * scale),
+            color: shadowColor
+        )
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        context.addPath(roundedPath)
+        context.clip()
+        context.draw(cropped, in: contentRect)
+        context.endTransparencyLayer()
+        context.restoreGState()
+
+        guard let rendered = context.makeImage() else {
+            throw AdapterError.encodingError(reason: "生成窗口阴影合成图像失败。")
+        }
+        return rendered
     }
 
     /// 将 `CGImage` 无损编码为 PNG 二进制数据（保留原色彩配置文件）。
@@ -256,9 +338,10 @@ public struct ScreenshotExportService: Sendable {
     /// 裁剪并落盘至 `TempMediaStore`，生成供发布浮窗使用的 `AttachmentImage`。
     public func exportToCapturePanel(
         from frame: CapturedDisplayFrame,
-        selection: SelectionRect
+        selection: SelectionRect,
+        shadowStyle: ScreenshotShadowStyle? = nil
     ) async throws -> InteractiveScreenshotOutcome {
-        let cropped = try cropImage(from: frame, selection: selection)
+        let cropped = try cropImage(from: frame, selection: selection, shadowStyle: shadowStyle)
         let pngData = try encodePNG(image: cropped)
         let url = try await tempMediaStore.saveTemporaryImage(
             data: pngData,
@@ -276,9 +359,10 @@ public struct ScreenshotExportService: Sendable {
     /// 裁剪并直接写入剪贴板，不向 `TempMediaStore` 写入临时文件。
     public func exportToClipboard(
         from frame: CapturedDisplayFrame,
-        selection: SelectionRect
+        selection: SelectionRect,
+        shadowStyle: ScreenshotShadowStyle? = nil
     ) throws -> InteractiveScreenshotOutcome {
-        let cropped = try cropImage(from: frame, selection: selection)
+        let cropped = try cropImage(from: frame, selection: selection, shadowStyle: shadowStyle)
         let pngData = try encodePNG(image: cropped)
         try clipboardService.writeImageData(pngData)
         return .copiedToClipboard(
@@ -290,9 +374,10 @@ public struct ScreenshotExportService: Sendable {
     public func exportToFile(
         from frame: CapturedDisplayFrame,
         selection: SelectionRect,
-        destinationURL: URL
+        destinationURL: URL,
+        shadowStyle: ScreenshotShadowStyle? = nil
     ) throws -> InteractiveScreenshotOutcome {
-        let cropped = try cropImage(from: frame, selection: selection)
+        let cropped = try cropImage(from: frame, selection: selection, shadowStyle: shadowStyle)
         let pngData = try encodePNG(image: cropped)
         do {
             try FileManager.default.createDirectory(

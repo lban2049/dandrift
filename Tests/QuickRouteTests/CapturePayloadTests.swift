@@ -476,4 +476,17 @@ struct CapturePayloadTests {
         let decodedTopic = try JSONDecoder().decode(JikeTopicOption.self, from: topicData)
         #expect(decodedTopic == topic)
     }
+
+    @Test("AppSettings backward compatibility preserves screenshotWindowShadowEnabled default true")
+    func appSettingsWindowShadowBackwardCompatibility() throws {
+        let legacyJSON = #"{"launchAtLogin":false,"rememberPrivateSelection":true,"resetPublicSelectionOnOpen":true,"cleanupTempMediaOnSuccess":true,"lastPrivateSelectedIDs":[],"lastPublicSelectedIDs":[],"hasCompletedOnboarding":true}"#
+        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
+        #expect(legacyDecoded.screenshotWindowShadowEnabled == true)
+
+        var updated = legacyDecoded
+        updated.screenshotWindowShadowEnabled = false
+        let encoded = try JSONEncoder().encode(updated)
+        let roundTrip = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        #expect(roundTrip.screenshotWindowShadowEnabled == false)
+    }
 }

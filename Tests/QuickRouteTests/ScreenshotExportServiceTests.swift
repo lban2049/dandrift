@@ -185,4 +185,106 @@ struct ScreenshotExportServiceTests {
             _ = try service.exportToClipboard(from: frame, selection: selection)
         }
     }
+
+    @Test("TC-CAP-11: Window shadow compositing adds transparent padding, rounded corners, and soft shadow consistently across all 3 exits")
+    func windowShadowCompositingAcrossAllExits() async throws {
+        let tempDir = try TestTempDirectory(prefix: "screenshot-shadow")
+        defer { tempDir.cleanup() }
+
+        let tmpMediaDir = try tempDir.subdirectory("tmp-media")
+        let retryMediaDir = try tempDir.subdirectory("retry-media")
+        let saveDir = try tempDir.subdirectory("saved")
+        let mediaStore = TempMediaStore(tmpDirectory: tmpMediaDir, retryDirectory: retryMediaDir)
+        let mockClipboard = MockClipboardService()
+        let service = ScreenshotExportService(
+            tempMediaStore: mediaStore,
+            clipboardService: mockClipboard,
+            dateProvider: FixedDateProvider()
+        )
+        let frame = try Self.makeRetinaFrame()
+        let selection = SelectionRect(x: 10, y: 10, width: 80, height: 60) // 160x120 px at 2x
+        let style = ScreenshotShadowStyle(
+            padding: 20,
+            cornerRadius: 8,
+            shadowBlurRadius: 10,
+            shadowOffsetY: 4,
+            shadowOpacity: 0.45
+        )
+        let expectedSize = style.canvasPixelSize(
+            for: ScreenshotPixelSize(width: 160, height: 120),
+            backingScaleFactor: 2.0
+        )
+        #expect(expectedSize == ScreenshotPixelSize(width: 240, height: 200))
+
+        // 1. Direct render with shadow produces expanded RGBA image with transparent outer corners and soft bottom shadow
+        let shadowed = try service.cropImage(from: frame, selection: selection, shadowStyle: style)
+        #expect(shadowed.width == 240)
+        #expect(shadowed.height == 200)
+
+        let cornerAlpha = try Self.pixelRGBA(of: shadowed, x: 0, y: 0).a
+        #expect(cornerAlpha == 0)
+
+        let bottomShadowAlpha = try Self.pixelRGBA(of: shadowed, x: 120, y: 168).a
+        #expect(bottomShadowAlpha > 0)
+
+        let centerPixel = try Self.pixelRGBA(of: shadowed, x: 120, y: 100)
+        #expect(centerPixel.a == 255)
+
+        // 2. All 3 export paths apply shadow consistently
+        let clipOutcome = try service.exportToClipboard(from: frame, selection: selection, shadowStyle: style)
+        #expect(clipOutcome == .copiedToClipboard(pixelSize: expectedSize))
+        let clipRep = try #require(NSBitmapImageRep(data: mockClipboard.writtenImageDatas[0]))
+        #expect(clipRep.pixelsWide == 240)
+        #expect(clipRep.pixelsHigh == 200)
+
+        let saveURL = saveDir.appendingPathComponent("window-shadow.png")
+        let saveOutcome = try service.exportToFile(
+            from: frame,
+            selection: selection,
+            destinationURL: saveURL,
+            shadowStyle: style
+        )
+        #expect(saveOutcome == .savedToFile(url: saveURL, pixelSize: expectedSize))
+        let savedRep = try #require(NSBitmapImageRep(data: try Data(contentsOf: saveURL)))
+        #expect(savedRep.pixelsWide == 240)
+        #expect(savedRep.pixelsHigh == 200)
+
+        let panelOutcome = try await service.exportToCapturePanel(
+            from: frame,
+            selection: selection,
+            shadowStyle: style
+        )
+        guard case let .sendToCapturePanel(attachment) = panelOutcome else {
+            Issue.record("Expected .sendToCapturePanel, got \(panelOutcome)")
+            return
+        }
+        let panelRep = try #require(NSBitmapImageRep(data: try Data(contentsOf: attachment.localURL)))
+        #expect(panelRep.pixelsWide == 240)
+        #expect(panelRep.pixelsHigh == 200)
+
+        // 3. Without shadow (nil) produces compact tight crop
+        let compact = try service.cropImage(from: frame, selection: selection, shadowStyle: nil)
+        #expect(compact.width == 160)
+        #expect(compact.height == 120)
+    }
+
+    private static func pixelRGBA(of image: CGImage, x: Int, y: Int) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel,
+            width: 1,
+            height: 1,
+            bitsPerComponent: 8,
+            bytesPerRow: 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            throw AdapterError.encodingError(reason: "Failed to allocate 1x1 RGBA sampling CGContext")
+        }
+        if let singlePixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) {
+            context.draw(singlePixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        return (pixel[0], pixel[1], pixel[2], pixel[3])
+    }
 }
