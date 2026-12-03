@@ -1089,7 +1089,7 @@ private struct CapturePanelSizeSyncModifier: ViewModifier {
             .onChange(of: state.isDirectJikeSelected) { _, _ in
                 controller.syncPanelSize()
             }
-            .onChange(of: state.jikeSuggestedTopics) { _, _ in
+            .onChange(of: state.displayedJikeTopics) { _, _ in
                 controller.syncPanelSize()
             }
             .onChange(of: state.isLoadingJikeTopics) { _, _ in

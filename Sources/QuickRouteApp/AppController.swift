@@ -104,8 +104,19 @@ final class AppController {
     private let jikeWebSessionLoginController = JikeWebSessionLoginController()
     private let xTokenRefreshCoordinator = XTokenRefreshCoordinator()
     private let jikeTokenRefreshCoordinator = JikeTokenRefreshCoordinator()
-    private var jikeTopicDebounceTask: Task<Void, Never>?
-    private var jikeTopicFetchGeneration: Int = 0
+    @ObservationIgnored
+    private lazy var jikeTopicSuggestionCoordinator = JikeTopicSuggestionCoordinator(
+        panelState: panelState
+    ) { [weak self] destination, content, limit in
+        guard let self else {
+            return []
+        }
+        return try await self.fetchJikeDraftSuggestions(
+            for: destination,
+            content: content,
+            limit: limit
+        )
+    }
     private var toastTask: Task<Void, Never>?
     private var autoCloseTask: Task<Void, Never>?
     private var appActiveObserver: NSObjectProtocol?
@@ -218,6 +229,7 @@ final class AppController {
     func prepareForTermination() {
         autoCloseTask?.cancel()
         toastTask?.cancel()
+        jikeTopicSuggestionCoordinator.cancel()
         Task {
             await panelState.flushPendingDraftSave()
         }
@@ -401,11 +413,15 @@ final class AppController {
         mutate(&updated)
         appSettings = updated
         if case .editing = panelState.phase {
+            jikeTopicSuggestionCoordinator.cancel()
             panelState.beginNewSession(
                 destinations: destinations,
                 settings: updated,
                 isMediaHostConfigured: isMediaHostConfigured
             )
+            if panelWindow?.isVisible == true {
+                jikeTopicSuggestionCoordinator.handlePanelPresented()
+            }
         }
         persistSettingsAsync(updated)
     }
@@ -809,22 +825,15 @@ final class AppController {
     func toggleDestination(id: UUID) {
         panelState.toggleDestination(id: id)
         syncSelectionSettingsFromPanel()
-        if panelState.isDirectJikeSelected {
-            scheduleJikeTopicSuggestionsRefresh(immediate: true)
-        } else {
-            cancelJikeTopicSuggestionsFetch()
-        }
+        jikeTopicSuggestionCoordinator.handleDestinationSelectionChanged()
     }
 
     func selectJikeTopic(id: String?) {
-        panelState.selectJikeTopic(id: id)
+        jikeTopicSuggestionCoordinator.selectTopic(id: id)
     }
 
     func handleCaptureTextChangedForJikeTopics() {
-        guard panelState.isDirectJikeSelected, panelState.phase != .submitting else {
-            return
-        }
-        scheduleJikeTopicSuggestionsRefresh(immediate: false)
+        jikeTopicSuggestionCoordinator.handleTextChanged()
     }
 
     func removeImage(id: UUID) {
@@ -1311,6 +1320,7 @@ final class AppController {
                 }
                 let shouldBeginFresh = (!wasVisible && !hadContent) || panelState.isClosed
                 if shouldBeginFresh {
+                    jikeTopicSuggestionCoordinator.cancel()
                     panelState.beginNewSession(destinations: destinations, settings: appSettings)
                 }
                 let added = panelState.addImage(image)
@@ -1384,15 +1394,14 @@ final class AppController {
 
     private func showAndFocusPanel(forceNewSession: Bool) {
         if forceNewSession {
+            jikeTopicSuggestionCoordinator.cancel()
             activePendingRetryItem = nil
             lastWarningNotices = []
             panelState.beginNewSession(destinations: destinations, settings: appSettings)
         }
         let window = ensurePanelWindow()
         window.presentAndFocus()
-        if panelState.isDirectJikeSelected {
-            scheduleJikeTopicSuggestionsRefresh(immediate: true)
-        }
+        jikeTopicSuggestionCoordinator.handlePanelPresented()
     }
 
     private func hidePanelPreservingDraft() {
@@ -1590,11 +1599,15 @@ final class AppController {
         await refreshMediaHostAndAdapters()
 
         if case .editing = panelState.phase {
+            jikeTopicSuggestionCoordinator.cancel()
             panelState.beginNewSession(
                 destinations: sanitized,
                 settings: appSettings,
                 isMediaHostConfigured: isMediaHostConfigured
             )
+            if panelWindow?.isVisible == true {
+                jikeTopicSuggestionCoordinator.handlePanelPresented()
+            }
         }
     }
 
@@ -1628,69 +1641,7 @@ final class AppController {
     }
 
     private func cancelJikeTopicSuggestionsFetch() {
-        jikeTopicDebounceTask?.cancel()
-        jikeTopicDebounceTask = nil
-        jikeTopicFetchGeneration += 1
-        panelState.setJikeTopicsLoading(false)
-    }
-
-    private func scheduleJikeTopicSuggestionsRefresh(immediate: Bool) {
-        guard panelState.isDirectJikeSelected,
-              let jikeDest = destinations.first(where: { dest in
-                  guard dest.kind == .jike,
-                        dest.isEnabled,
-                        panelState.isDestinationSelected(dest.id),
-                        case let .jike(jikeSettings) = dest.settings else {
-                      return false
-                  }
-                  return jikeSettings.mode == .webSessionDirect
-              }) else {
-            cancelJikeTopicSuggestionsFetch()
-            return
-        }
-
-        jikeTopicDebounceTask?.cancel()
-        jikeTopicFetchGeneration += 1
-        let generation = jikeTopicFetchGeneration
-        let textSnapshot = panelState.text
-        let delay: Duration = immediate ? .milliseconds(80) : .milliseconds(450)
-
-        jikeTopicDebounceTask = Task { @MainActor [weak self] in
-            if delay > .zero {
-                try? await Task.sleep(for: delay)
-            }
-            guard !Task.isCancelled, let self, generation == self.jikeTopicFetchGeneration else {
-                return
-            }
-            guard self.panelState.isDirectJikeSelected, self.panelState.phase != .submitting else {
-                self.panelState.setJikeTopicsLoading(false)
-                return
-            }
-
-            self.panelState.setJikeTopicsLoading(true)
-            do {
-                let topics = try await self.fetchJikeDraftSuggestions(
-                    for: jikeDest,
-                    content: textSnapshot,
-                    limit: 5
-                )
-                guard !Task.isCancelled, generation == self.jikeTopicFetchGeneration else {
-                    return
-                }
-                self.panelState.updateJikeSuggestedTopics(topics, error: nil)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled, generation == self.jikeTopicFetchGeneration else {
-                    return
-                }
-                // 静默兜底：未登录或网络波动时不弹窗打断输入，保留「不选圈子」与默认圈子
-                self.panelState.updateJikeSuggestedTopics(
-                    self.panelState.jikeSuggestedTopics,
-                    error: nil
-                )
-            }
-        }
+        jikeTopicSuggestionCoordinator.cancel()
     }
 
     private func reindexedSortOrders(_ list: [DestinationConfig]) -> [DestinationConfig] {

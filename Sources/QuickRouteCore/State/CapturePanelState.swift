@@ -81,6 +81,9 @@ public final class CapturePanelState {
     /// 当前会话拉取到的即刻推荐圈子列表。
     public private(set) var jikeSuggestedTopics: [JikeTopicOption]
 
+    /// 当前会话最近一次选中的圈子完整选项（用于在推荐缓存清空或草稿恢复后仍可稳定展示所选胶囊）。
+    private var selectedJikeTopicOption: JikeTopicOption?
+
     /// 即刻推荐圈子是否正在加载。
     public private(set) var isLoadingJikeTopics: Bool
 
@@ -121,20 +124,35 @@ public final class CapturePanelState {
         )
     }
 
-    /// 当前已勾选的即刻直发模式配置（仅当启用且已勾选的即刻出口为 `.webSessionDirect` 时非空）。
-    public var selectedDirectJikeSettings: JikeDestinationSettings? {
+    /// 当前已勾选的即刻直发模式出口配置（仅当启用且已勾选的即刻出口为 `.webSessionDirect` 时非空）。
+    public var selectedDirectJikeDestination: DestinationConfig? {
         for destination in enabledDestinations where destination.kind == .jike && selectedDestinationIDs.contains(destination.id) {
             if case let .jike(jikeSettings) = destination.settings,
                jikeSettings.mode == .webSessionDirect {
-                return jikeSettings
+                return destination
             }
         }
         return nil
     }
 
+    /// 当前已勾选的即刻直发模式配置（仅当启用且已勾选的即刻出口为 `.webSessionDirect` 时非空）。
+    public var selectedDirectJikeSettings: JikeDestinationSettings? {
+        guard let destination = selectedDirectJikeDestination,
+              case let .jike(jikeSettings) = destination.settings else {
+            return nil
+        }
+        return jikeSettings
+    }
+
     /// 当前是否勾选了处于 `.webSessionDirect` 直发模式的即刻出口。
     public var isDirectJikeSelected: Bool {
         selectedDirectJikeSettings != nil
+    }
+
+    /// 当前是否满足自动拉取即刻推荐圈子的前置条件：
+    /// 仅当面板未关闭、处于 `.editing`、已勾选直发即刻且尚未选择任何圈子（`selectedJikeTopicID == nil`）时为 `true`。
+    public var shouldFetchJikeTopicSuggestions: Bool {
+        !isClosed && isDirectJikeSelected && phase == .editing && selectedJikeTopicID == nil
     }
 
     /// 当前生效的即刻直发默认圈子选项（若已配置 `defaultTopicID`）。
@@ -149,7 +167,7 @@ public final class CapturePanelState {
         )
     }
 
-    /// 浮窗即刻圈子选择条应展示的去重有序圈子列表（默认圈子置前 + 推荐圈子）。
+    /// 浮窗即刻圈子选择条应展示的去重有序圈子列表（默认圈子置前 + 推荐圈子 + 已选圈子兜底保留）。
     public var displayedJikeTopics: [JikeTopicOption] {
         var result: [JikeTopicOption] = []
         var seenIDs = Set<String>()
@@ -159,6 +177,14 @@ public final class CapturePanelState {
         }
         for topic in jikeSuggestedTopics where !topic.id.isEmpty && seenIDs.insert(topic.id).inserted {
             result.append(topic)
+        }
+        if let selectedID = selectedJikeTopicID,
+           !selectedID.isEmpty,
+           seenIDs.insert(selectedID).inserted {
+            let preserved = (selectedJikeTopicOption?.id == selectedID)
+                ? selectedJikeTopicOption!
+                : JikeTopicOption(id: selectedID, content: selectedID)
+            result.append(preserved)
         }
         return result
     }
@@ -325,6 +351,7 @@ public final class CapturePanelState {
         self.pendingDiscardConfirmation = false
         self.selectedJikeTopicID = nil
         self.jikeSuggestedTopics = []
+        self.selectedJikeTopicOption = nil
         self.isLoadingJikeTopics = false
         self.jikeTopicsError = nil
         self.isClosed = false
@@ -384,6 +411,12 @@ public final class CapturePanelState {
             return
         }
         selectedJikeTopicID = normalized
+        if let normalized {
+            selectedJikeTopicOption = resolveJikeTopicOption(forID: normalized)
+            isLoadingJikeTopics = false
+        } else {
+            selectedJikeTopicOption = nil
+        }
         scheduleDraftPersistence()
     }
 
@@ -724,8 +757,10 @@ public final class CapturePanelState {
         suppressDraftDebounce = true
         text = snapshot.text
         images = snapshot.images
+        resetJikeTopicState()
         if let topicID = snapshot.jikeTopicID, activeDirectJikeSettings() != nil {
             selectedJikeTopicID = topicID
+            selectedJikeTopicOption = resolveJikeTopicOption(forID: topicID)
         }
         suppressDraftDebounce = false
     }
@@ -830,8 +865,22 @@ public final class CapturePanelState {
         activeDirectJikeSettings()?.defaultTopicID
     }
 
+    private func resolveJikeTopicOption(forID id: String) -> JikeTopicOption {
+        if let matched = jikeSuggestedTopics.first(where: { $0.id == id }) {
+            return matched
+        }
+        if let defaultTopic = jikeDefaultTopicOption, defaultTopic.id == id {
+            return defaultTopic
+        }
+        if let current = selectedJikeTopicOption, current.id == id {
+            return current
+        }
+        return JikeTopicOption(id: id, content: id)
+    }
+
     private func resetJikeTopicState() {
         selectedJikeTopicID = initialJikeTopicID()
+        selectedJikeTopicOption = nil
         jikeSuggestedTopics = []
         isLoadingJikeTopics = false
         jikeTopicsError = nil

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- 修复浮窗勾选即刻直发并已选择圈子后，继续输入正文仍持续触发推荐圈子请求的问题：
+  - **`QuickRouteCore` 状态模型与推荐协调器**：
+    - `CapturePanelState` 新增 `selectedDirectJikeDestination`、`shouldFetchJikeTopicSuggestions`（仅在面板未关闭、处于 `.editing`、勾选直发即刻且当前 `selectedJikeTopicID == nil` 时为 `true`）与 `selectedJikeTopicOption` 兜底保留逻辑，确保已选圈子即使在草稿恢复或推荐缓存清空后仍稳态展示于 `displayedJikeTopics` 中；同时在 `restoreDraft()` 切换草稿时正确重置或恢复圈子选择与推荐状态；
+    - 新增纯 Swift `JikeTopicSuggestionCoordinator`，统一管理推荐圈子的快速/防抖调度、任务取消与并发代际隔离：用户一旦选中圈子（含点击推荐圈子、预设默认圈子或恢复草稿圈子），立即取消未完成推荐任务并屏蔽后续正文输入触发的请求；任何迟到的在途推荐响应或错误均静默丢弃，绝不覆盖用户已选圈子；用户主动切回「不选圈子」清除选中态后自动恢复推荐圈子拉取；
+  - **`QuickRouteApp` 浮窗与主控制器联动**：
+    - `AppController` 接入 `JikeTopicSuggestionCoordinator` 统一驱动面板呈现、出口勾选、正文防抖输入、圈子切换与会话重置/提交取消；`CapturePanelView` 同步监听 `displayedJikeTopics` 变化以保持浮窗尺寸精确适配；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/01`–`05`（更新 `US-08` 与 `TC-E2E-05`，新增 `TC-UI-16`），并在 `Tests/QuickRouteTests/CapturePanelStateTests.swift` 落地覆盖已选屏蔽、迟到在途响应/错误丢弃、取消恢复、默认圈子、草稿切换与关闭态保护的隔离单元测试。
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

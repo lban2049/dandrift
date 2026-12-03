@@ -744,4 +744,308 @@ struct CapturePanelStateTests {
             Issue.record("Expected .allSucceeded phase for mixed summary")
         }
     }
+
+    // MARK: - TC-UI-16: Jike topic suggestion gating, late-response discard, & reset
+
+    @MainActor
+    private final class MockJikeTopicSuggestionRecorder {
+        var requestedContents: [String] = []
+        var nextResult: Result<[JikeTopicOption], Error> = .success([])
+        private var pendingContinuation: CheckedContinuation<[JikeTopicOption], Error>?
+        var suspendNextFetch = false
+
+        func fetch(destination: DestinationConfig, content: String, limit: Int) async throws -> [JikeTopicOption] {
+            requestedContents.append(content)
+            if suspendNextFetch {
+                suspendNextFetch = false
+                return try await withCheckedThrowingContinuation { continuation in
+                    pendingContinuation = continuation
+                }
+            }
+            return try nextResult.get()
+        }
+
+        var hasPendingFetch: Bool {
+            pendingContinuation != nil
+        }
+
+        func resumePending(with result: Result<[JikeTopicOption], Error>) {
+            guard let continuation = pendingContinuation else { return }
+            pendingContinuation = nil
+            continuation.resume(with: result)
+        }
+    }
+
+    @Test("TC-UI-16: Stops fetching topic suggestions once a topic is selected, preserves selection, and resumes when cleared")
+    func jikeTopicSuggestionStopsOnSelectionAndResumesOnClear() async throws {
+        let jikeDirect = DestinationConfig(
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 0,
+            settings: .jike(JikeDestinationSettings(mode: .webSessionDirect))
+        )
+
+        let state = CapturePanelState(
+            destinations: [jikeDirect],
+            settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false)
+        )
+        let recorder = MockJikeTopicSuggestionRecorder()
+        let coordinator = JikeTopicSuggestionCoordinator(
+            panelState: state,
+            immediateDelay: .milliseconds(5),
+            debounceDelay: .milliseconds(25),
+            fetcher: { destination, content, limit in
+                try await recorder.fetch(destination: destination, content: content, limit: limit)
+            }
+        )
+
+        // 1) Selecting direct Jike with no topic selected triggers initial suggestion fetch
+        recorder.nextResult = .success([
+            JikeTopicOption(id: "topic-swift", content: "Swift 开发"),
+            JikeTopicOption(id: "topic-indie", content: "独立开发")
+        ])
+        state.toggleDestination(id: jikeDirect.id)
+        #expect(state.shouldFetchJikeTopicSuggestions == true)
+        coordinator.handleDestinationSelectionChanged()
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(recorder.requestedContents == [""])
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-swift", "topic-indie"])
+
+        // 2) Typing while unselected triggers debounced fetch
+        recorder.nextResult = .success([
+            JikeTopicOption(id: "topic-swift", content: "Swift 开发"),
+            JikeTopicOption(id: "topic-macos", content: "macOS 开发")
+        ])
+        state.text = "正在写 macOS 并发工具"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(recorder.requestedContents == ["", "正在写 macOS 并发工具"])
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-swift", "topic-macos"])
+
+        // 3) User selects a topic -> further typing must NOT trigger suggestion fetches
+        coordinator.selectTopic(id: "topic-swift")
+        #expect(state.selectedJikeTopicID == "topic-swift")
+        #expect(state.shouldFetchJikeTopicSuggestions == false)
+        #expect(state.isLoadingJikeTopics == false)
+
+        let countBeforeTyping = recorder.requestedContents.count
+        state.text = "正在写 macOS 并发工具，补齐测试边界"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+        state.text = "再追加一段内容，不应继续请求推荐圈子"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(recorder.requestedContents.count == countBeforeTyping)
+        #expect(state.selectedJikeTopicID == "topic-swift")
+        #expect(state.payload.jikeTopicID == "topic-swift")
+        #expect(state.displayedJikeTopics.contains(where: { $0.id == "topic-swift" && $0.displayName == "Swift 开发" }))
+
+        // Even if suggested cache is cleared, selected topic option stays displayed with its name
+        state.clearJikeSuggestedTopics()
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-swift"])
+        #expect(state.displayedJikeTopics.first?.displayName == "Swift 开发")
+
+        // 4) Clearing back to nil ("不选圈子") immediately resumes suggestion fetching & subsequent typing
+        recorder.nextResult = .success([
+            JikeTopicOption(id: "topic-tools", content: "效率工具")
+        ])
+        coordinator.selectTopic(id: nil)
+        #expect(state.selectedJikeTopicID == nil)
+        #expect(state.shouldFetchJikeTopicSuggestions == true)
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(recorder.requestedContents.count == countBeforeTyping + 1)
+        #expect(recorder.requestedContents.last == "再追加一段内容，不应继续请求推荐圈子")
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-tools"])
+
+        recorder.nextResult = .success([
+            JikeTopicOption(id: "topic-app", content: "桌面应用")
+        ])
+        state.text = "清除圈子后继续输入新内容"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+
+        #expect(recorder.requestedContents.last == "清除圈子后继续输入新内容")
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-app"])
+    }
+
+    @Test("TC-UI-16: Cancels pending debounce and discards late in-flight responses or errors when topic is selected")
+    func jikeTopicSuggestionDiscardsLateInFlightResponses() async throws {
+        let jikeDirect = DestinationConfig(
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 0,
+            settings: .jike(JikeDestinationSettings(mode: .webSessionDirect))
+        )
+
+        let state = CapturePanelState(
+            destinations: [jikeDirect],
+            settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false)
+        )
+        state.toggleDestination(id: jikeDirect.id)
+        state.updateJikeSuggestedTopics([
+            JikeTopicOption(id: "topic-picked", content: "已选圈子")
+        ])
+
+        let recorder = MockJikeTopicSuggestionRecorder()
+        let coordinator = JikeTopicSuggestionCoordinator(
+            panelState: state,
+            immediateDelay: .milliseconds(5),
+            debounceDelay: .milliseconds(40),
+            fetcher: { destination, content, limit in
+                try await recorder.fetch(destination: destination, content: content, limit: limit)
+            }
+        )
+
+        // 1) Pending debounce task cancelled before firing when user selects a topic
+        state.text = "防抖尚未触发就被选圈子"
+        coordinator.handleTextChanged()
+        coordinator.selectTopic(id: "topic-picked")
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(recorder.requestedContents.isEmpty)
+        #expect(state.selectedJikeTopicID == "topic-picked")
+
+        // 2) Clear selection to allow an in-flight request, then pick topic before it finishes
+        recorder.suspendNextFetch = true
+        coordinator.selectTopic(id: nil)
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(recorder.hasPendingFetch == true)
+        #expect(state.isLoadingJikeTopics == true)
+
+        coordinator.selectTopic(id: "topic-picked")
+        #expect(state.selectedJikeTopicID == "topic-picked")
+        #expect(state.isLoadingJikeTopics == false)
+
+        // Late response arrives after user selected a topic -> must be discarded
+        recorder.resumePending(with: .success([
+            JikeTopicOption(id: "topic-late", content: "迟到推荐圈子")
+        ]))
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(state.selectedJikeTopicID == "topic-picked")
+        #expect(state.jikeSuggestedTopics.map(\.id) == ["topic-picked"])
+        #expect(!state.jikeSuggestedTopics.contains(where: { $0.id == "topic-late" }))
+        #expect(state.isLoadingJikeTopics == false)
+
+        // 3) Late in-flight failure after direct state.selectJikeTopic(...) must also be discarded
+        state.selectJikeTopic(id: nil)
+        recorder.suspendNextFetch = true
+        state.text = "测试在途错误丢弃"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(70))
+
+        #expect(recorder.hasPendingFetch == true)
+        state.selectJikeTopic(id: "topic-picked")
+        recorder.resumePending(with: .failure(AdapterError.networkTimeout))
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(state.selectedJikeTopicID == "topic-picked")
+        #expect(state.jikeTopicsError == nil)
+        #expect(state.isLoadingJikeTopics == false)
+    }
+
+    @Test("TC-UI-16: Respects preset defaultTopicID, draft switching, discard, and panel close resets")
+    func jikeTopicSuggestionDefaultTopicDraftAndResetBoundaries() async throws {
+        let tempDir = try TestTempDirectory(prefix: "panel-ui-16-reset")
+        defer { tempDir.cleanup() }
+
+        let retryStore = RetryQueueStore(directoryURL: tempDir.url)
+        let jikeWithDefault = DestinationConfig(
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 0,
+            settings: .jike(JikeDestinationSettings(
+                mode: .webSessionDirect,
+                defaultTopicID: "topic-default",
+                defaultTopicName: "默认圈子"
+            ))
+        )
+
+        let state = CapturePanelState(
+            destinations: [jikeWithDefault],
+            settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false),
+            retryQueueStore: retryStore,
+            draftDebounceDuration: .milliseconds(20)
+        )
+        state.toggleDestination(id: jikeWithDefault.id)
+
+        let recorder = MockJikeTopicSuggestionRecorder()
+        let coordinator = JikeTopicSuggestionCoordinator(
+            panelState: state,
+            immediateDelay: .milliseconds(5),
+            debounceDelay: .milliseconds(25),
+            fetcher: { destination, content, limit in
+                try await recorder.fetch(destination: destination, content: content, limit: limit)
+            }
+        )
+
+        // 1) Preset defaultTopicID means a topic is already selected -> no auto-fetch on open or typing
+        #expect(state.selectedJikeTopicID == "topic-default")
+        #expect(state.shouldFetchJikeTopicSuggestions == false)
+        coordinator.handlePanelPresented()
+        state.text = "有默认圈子时的输入"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(recorder.requestedContents.isEmpty)
+        #expect(state.selectedJikeTopicID == "topic-default")
+
+        // 2) Draft restore with jikeTopicID preserves selected topic & keeps it visible in displayedJikeTopics
+        let jikeNoDefault = DestinationConfig(
+            id: jikeWithDefault.id,
+            kind: .jike,
+            name: "即刻",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 0,
+            settings: .jike(JikeDestinationSettings(mode: .webSessionDirect))
+        )
+        state.beginNewSession(destinations: [jikeNoDefault])
+        if !state.isDestinationSelected(jikeNoDefault.id) {
+            state.toggleDestination(id: jikeNoDefault.id)
+        }
+        #expect(state.isDirectJikeSelected == true)
+
+        try await retryStore.saveDraft(
+            DraftRecoverySnapshot(text: "带圈子草稿", jikeTopicID: "topic-restored")
+        )
+        await state.restoreDraft()
+        #expect(state.selectedJikeTopicID == "topic-restored")
+        #expect(state.displayedJikeTopics.map(\.id) == ["topic-restored"])
+        #expect(state.shouldFetchJikeTopicSuggestions == false)
+
+        coordinator.handlePanelPresented()
+        state.text = "带圈子草稿继续编辑"
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(recorder.requestedContents.isEmpty)
+
+        // 3) Switching to a draft without jikeTopicID resets topic & suggestion cache cleanly
+        try await retryStore.saveDraft(
+            DraftRecoverySnapshot(text: "无圈子新草稿", jikeTopicID: nil)
+        )
+        await state.restoreDraft()
+        #expect(state.selectedJikeTopicID == nil)
+        #expect(state.jikeSuggestedTopics.isEmpty)
+        #expect(state.shouldFetchJikeTopicSuggestions == true)
+
+        // 4) confirmDiscard sets isClosed = true and clears text; text change in closed state must NOT trigger fetch
+        recorder.nextResult = .success([JikeTopicOption(id: "topic-fresh", content: "新鲜事")])
+        await state.confirmDiscard()
+        #expect(state.isClosed == true)
+        #expect(state.shouldFetchJikeTopicSuggestions == false)
+        coordinator.handleTextChanged()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(recorder.requestedContents.isEmpty)
+    }
 }
