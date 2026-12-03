@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-03
+
 ### Added
 - 新增交互式定格截图**马赛克打码、步骤序号与高亮聚光灯**（Xnip 风格增强第 3 阶段）：
   - **`QuickRouteCapture` 分层标注与 `CoreImage` 像素级合成渲染**：

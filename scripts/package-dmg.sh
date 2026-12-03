@@ -35,7 +35,7 @@ done
 
 if [[ -z "${VERSION}" ]]; then
   VERSION="$(grep -Eo 'public static let version = "[^"]+"' "${ROOT_DIR}/Sources/QuickRouteCore/QuickRouteCore.swift" | head -n 1 | sed -E 's/.*"([^"]+)".*/\1/')"
-  VERSION="${VERSION:-0.1.0}"
+  VERSION="${VERSION:-0.1.1}"
 fi
 VERSION="${VERSION#v}"
 

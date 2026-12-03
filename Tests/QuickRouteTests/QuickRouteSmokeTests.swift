@@ -8,7 +8,7 @@ struct QuickRouteSmokeTests {
     @Test("Core module metadata is accessible")
     func coreModuleAccessible() {
         #expect(QuickRouteCoreInfo.moduleName == "QuickRouteCore")
-        #expect(QuickRouteCoreInfo.version == "0.1.0")
+        #expect(QuickRouteCoreInfo.version == "0.1.1")
     }
 
     @Test("Capture module links Core module")
