@@ -122,6 +122,64 @@ public enum QuickRouteEnvironment: String, Codable, Equatable, Sendable {
             .appendingPathComponent("retry-media", isDirectory: true)
     }
 
+    /// 返回当前环境隔离的本地 Agent Unix Domain Socket URL（`.../agent.sock`）。
+    public func agentSocketURL(baseAppSupportURL: URL? = nil) -> URL {
+        applicationSupportDirectoryURL(baseAppSupportURL: baseAppSupportURL)
+            .appendingPathComponent("agent.sock", isDirectory: false)
+    }
+
+    /// 为独立 CLI / MCP 进程解析目标运行时环境。
+    ///
+    /// 解析优先级：
+    /// 1. 显式传入的 `--env` 参数（`dev`/`development`、`release`/`prod`/`production`）；
+    /// 2. `QUICKROUTE_ENV` 环境变量；
+    /// 3. 可执行文件真实路径（位于 `Dandrift-Dev.app/` 内默认 `.development`，位于 `Dandrift.app/` 内默认 `.release`，其余默认 `.development`）。
+    public static func resolveForCLI(
+        explicitEnv: String? = nil,
+        executablePath: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> QuickRouteEnvironment {
+        if let explicitEnv {
+            let trimmed = explicitEnv.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !trimmed.isEmpty {
+                switch trimmed {
+                case "dev", "development":
+                    return .development
+                case "release", "prod", "production":
+                    return .release
+                default:
+                    throw AgentBridgeError.invalidRequest("不支持的环境参数 '\(explicitEnv)'，请使用 dev 或 release。")
+                }
+            }
+        }
+
+        if let rawEnv = environment["QUICKROUTE_ENV"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+           !rawEnv.isEmpty {
+            switch rawEnv {
+            case "dev", "development":
+                return .development
+            case "release", "prod", "production":
+                return .release
+            default:
+                break
+            }
+        }
+
+        if let executablePath, !executablePath.isEmpty {
+            let resolvedPath = URL(fileURLWithPath: executablePath).resolvingSymlinksInPath().path
+            if resolvedPath.contains("/Dandrift-Dev.app/") {
+                return .development
+            }
+            if resolvedPath.contains("/Dandrift.app/") {
+                return .release
+            }
+        }
+
+        return .development
+    }
+
     private static func systemApplicationSupportURL() -> URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)

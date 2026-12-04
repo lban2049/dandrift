@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- 新增本地 AI Agent 的 **CLI（`dandrift`）与原生 MCP Server（`dandrift mcp`）双模式入口**（`US-13`）：
+  - **`QuickRouteCore` 协议模型、策略引擎、Unix Socket IPC 与双模式引擎**：
+    - `QuickRouteEnvironment` 扩展 `agentSocketURL()`，严格隔离 Dev（`QuickRoute-Dev/agent.sock`）与 Release（`QuickRoute/agent.sock`）；新增可执行路径与 `--env`/`QUICKROUTE_ENV` 联合推导规则；
+    - `AppSettings` 新增向后兼容字段 `agentAccess: AgentAccessSettings`（默认 `isEnabled = false`，`publishPolicy = .directPrivateStagePublic` 3 档策略：`.stageInPanelOnly` / `.directPrivateStagePublic` / `.allowDirectAll`）；
+    - 新增纯 Swift 本地桥接协议（`AgentBridgeModels` / `AgentBridgeRouting`）、出口解析器（按 UUID / 名称 / 唯一 `DestinationKind` 解析并拦截重名、歧义与停用出口）、策略判定器与 `CapturePanelState.stageAgentDraft(...)` 浮窗草稿冲突保护（有未提交草稿时返回 `draft_conflict` 绝不静默覆盖）；
+    - 新增原生 POSIX Unix Domain Socket + `DispatchSource` NDJSON 通信层（`AgentSocketServer` / `AgentSocketClient`，权限严格 `0600`、启用 `SO_NOSIGPIPE`、安全清理陈旧 `S_IFSOCK`、无任何 TCP 端口监听）；
+    - 新增纯 Swift `AgentCLIRunner`（支持 `status`、`destinations`、`jike topics`、`x split`、`publish`、`draft`、`retries list/run`、`--stdin`、`--image`、`--jike-topic`、`--stage`、`--json`、`--env`、`--launch`）与标准 `stdio` MCP JSON-RPC 2.0 服务端 `AgentMCPServer`（暴露 7 个强 Schema 工具：`list_destinations`、`suggest_jike_topics`、`preview_x_thread`、`publish_note`、`stage_draft`、`list_pending_retries`、`retry_failed`，诊断日志仅写 `stderr` 绝不污染 `stdout`）；
+  - **`QuickRouteCLI` 与打包/Skill 资产**：
+    - 新增仅依赖 `QuickRouteCore` 的轻量双模式可执行目标 `QuickRouteCLI`（产品名 `dandrift`），更新 `scripts/build-app.sh` 同步编译内置至 `Contents/Helpers/dandrift` 并随 `--deep` 签名；新增标准 `docs/agent-skill/SKILL.md` 并内置于 `Contents/Resources/SKILL.md`；
+  - **`QuickRouteApp` 宿主桥接与设置 UI**：
+    - 新增 `AgentSocketController` 与 `AppController` 联动，以运行中的 `Dandrift.app` 作为唯一 Keychain 与分发宿主（复写/同步 `recentReceipts`、`pendingRetryItems`、图片拷贝入 `TempMediaStore` 及 `CapturePanel` 预填唤起），设置开关或退出时实时启停与清理 `agent.sock`；
+    - 设置页新增「本地 Agent 接入（CLI & MCP）」分栏（`AgentAccessSettingsView`）：支持总开关、实时 Socket 状态与路径展示、3 档策略选择器、一键安装/更新 `~/.local/bin/dandrift` 软链、一键复制 MCP 客户端配置 JSON 与复制/打开 `SKILL.md`；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/01`–`05`、`README.md`、`README.en.md`（新增 `US-13`、`TC-AGENT-01`..`10`、`TC-E2E-10`），并在 `Tests/QuickRouteTests/AgentBridgeTests.swift` 落地全量隔离测试。
+
 ### Fixed
 - 修复浮窗勾选即刻直发并已选择圈子后，继续输入正文仍持续触发推荐圈子请求的问题：
   - **`QuickRouteCore` 状态模型与推荐协调器**：

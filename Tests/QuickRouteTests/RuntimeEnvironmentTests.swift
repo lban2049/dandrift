@@ -114,6 +114,12 @@ struct RuntimeEnvironmentTests {
         #expect(devRetryMedia != relRetryMedia)
         #expect(devRetryMedia.path == "/tmp/quickroute-env-test/ApplicationSupport/QuickRoute-Dev/retry-media")
         #expect(relRetryMedia.path == "/tmp/quickroute-env-test/ApplicationSupport/QuickRoute/retry-media")
+
+        let devSocket = QuickRouteEnvironment.development.agentSocketURL(baseAppSupportURL: baseAppSupport)
+        let relSocket = QuickRouteEnvironment.release.agentSocketURL(baseAppSupportURL: baseAppSupport)
+        #expect(devSocket != relSocket)
+        #expect(devSocket.path == "/tmp/quickroute-env-test/ApplicationSupport/QuickRoute-Dev/agent.sock")
+        #expect(relSocket.path == "/tmp/quickroute-env-test/ApplicationSupport/QuickRoute/agent.sock")
     }
 
     @Test("Packaging scripts keep dev builds out of Spotlight and prevent duplicate release bundles")

@@ -43,6 +43,7 @@
 - **全屏兼容的克制浮窗**：基于 AppKit `NSPanel` 与 SwiftUI，在全屏 IDE / 浏览器上方随时唤起而不切换桌面空间；支持 `⌘↩` 发送、`Esc` 防误丢确认与输入框底部自由拖拽调高。
 - **不做存储，只做路由器**：不建立自有笔记库或云端数据库，本地仅保留配置、`draft_recovery.json` 崩溃草稿恢复、待重试队列与 macOS Keychain 凭据。
 - **原生常驻与开机自启动**：`LSUIElement` 纯菜单栏常驻，支持通过 macOS 原生 `SMAppService` 一键开启/关闭开机自启动并自动与「系统设置 → 登录项」真实状态同步。
+- **本地 Agent 接入（CLI & MCP 双模式）**：内置单二进制 `dandrift` CLI（配合 `SKILL.md`）与标准 `stdio` MCP Server（`dandrift mcp`），通过同用户 `0600` 权限 Unix Domain Socket 桥接运行中的 `Dandrift.app`（零 TCP 端口、零独立进程 Keychain 弹窗），支持「私域直发·公域进浮窗确认」策略与草稿冲突保护。
 - **防误发与局部失败保护**：私域出口默认记忆勾选，公域社交出口默认每次重置；多出口并发投递互不阻塞，局部失败仅保留失败项待重试，绝不重复写入已成功的平台。
 - **安全与隐私边界**：零遥测、零自动上报；全部 API Key、Webhook URL 与会话 Token 聚合存储于 macOS Keychain 单条隔离 Vault 中，绝不明文落盘。
 

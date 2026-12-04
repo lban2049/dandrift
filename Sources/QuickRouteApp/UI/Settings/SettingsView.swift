@@ -66,6 +66,11 @@ struct SettingsView: View {
                             systemImage: "photo.on.rectangle.angled"
                         )
                         sidebarNavButton(
+                            item: .agentAccess,
+                            title: "本地 Agent 接入",
+                            systemImage: "terminal"
+                        )
+                        sidebarNavButton(
                             item: .permissionsAndAbout,
                             title: "权限与关于",
                             systemImage: "lock.shield"
@@ -310,6 +315,8 @@ struct SettingsView: View {
             generalPane
         case .mediaHosting:
             MediaHostingEditor(controller: controller)
+        case .agentAccess:
+            AgentAccessSettingsView(controller: controller)
         case .permissionsAndAbout:
             permissionsAndAboutPane
         case let .destination(id):

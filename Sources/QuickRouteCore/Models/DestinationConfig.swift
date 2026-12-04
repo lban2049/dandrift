@@ -607,6 +607,49 @@ public struct MediaHostingSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// 本地 Agent 发布权限策略。
+public enum AgentPublishPolicy: String, Codable, CaseIterable, Sendable {
+    /// 一律预填至 `CapturePanel` 浮窗由用户确认发送。
+    case stageInPanelOnly
+    /// 私域出口直接发送，包含任一公域出口时自动转为预填 `CapturePanel` 弹出确认（默认推荐）。
+    case directPrivateStagePublic
+    /// 私域与公域出口均允许 Agent 直接发送。
+    case allowDirectAll
+}
+
+/// 本地 Agent（CLI & MCP）接入设置。
+public struct AgentAccessSettings: Codable, Equatable, Sendable {
+    /// 是否启用本地 Unix Domain Socket 桥接服务（默认 `false`，需用户在设置页主动开启）。
+    public var isEnabled: Bool
+
+    /// 发布权限策略（默认 `.directPrivateStagePublic`）。
+    public var publishPolicy: AgentPublishPolicy
+
+    private enum CodingKeys: String, CodingKey {
+        case isEnabled
+        case publishPolicy
+    }
+
+    /// 创建本地 Agent 接入设置实例。
+    public init(
+        isEnabled: Bool = false,
+        publishPolicy: AgentPublishPolicy = .directPrivateStagePublic
+    ) {
+        self.isEnabled = isEnabled
+        self.publishPolicy = publishPolicy
+    }
+
+    /// 向后兼容解码：缺失字段时自动填充默认值。
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? false
+        self.publishPolicy = try container.decodeIfPresent(
+            AgentPublishPolicy.self,
+            forKey: .publishPolicy
+        ) ?? .directPrivateStagePublic
+    }
+}
+
 /// 应用级通用设置与勾选记忆状态。
 public struct AppSettings: Codable, Equatable, Sendable {
     /// 是否开机自启动（默认 `false`）。
@@ -639,6 +682,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// 全局外部图床配置（Cloudflare R2）。
     public var mediaHosting: MediaHostingSettings
 
+    /// 本地 Agent（CLI & MCP）接入设置。
+    public var agentAccess: AgentAccessSettings
+
     private enum CodingKeys: String, CodingKey {
         case launchAtLogin
         case rememberPrivateSelection
@@ -650,6 +696,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case preferredEditorHeight
         case screenshotWindowShadowEnabled
         case mediaHosting
+        case agentAccess
     }
 
     /// 创建应用设置实例（默认值严格对齐架构规范）。
@@ -663,7 +710,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         hasCompletedOnboarding: Bool = false,
         preferredEditorHeight: Double? = nil,
         screenshotWindowShadowEnabled: Bool = true,
-        mediaHosting: MediaHostingSettings = MediaHostingSettings()
+        mediaHosting: MediaHostingSettings = MediaHostingSettings(),
+        agentAccess: AgentAccessSettings = AgentAccessSettings()
     ) {
         self.launchAtLogin = launchAtLogin
         self.rememberPrivateSelection = rememberPrivateSelection
@@ -675,9 +723,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.preferredEditorHeight = preferredEditorHeight
         self.screenshotWindowShadowEnabled = screenshotWindowShadowEnabled
         self.mediaHosting = mediaHosting
+        self.agentAccess = agentAccess
     }
 
-    /// 向后兼容解码：旧版 `config.json` 缺少 `mediaHosting` 或新增字段时自动补全默认值。
+    /// 向后兼容解码：旧版 `config.json` 缺少 `mediaHosting`、`agentAccess` 或新增字段时自动补全默认值。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.launchAtLogin = try container.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? false
@@ -694,5 +743,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         ) ?? true
         self.mediaHosting = try container.decodeIfPresent(MediaHostingSettings.self, forKey: .mediaHosting)
             ?? MediaHostingSettings()
+        self.agentAccess = try container.decodeIfPresent(AgentAccessSettings.self, forKey: .agentAccess)
+            ?? AgentAccessSettings()
     }
 }

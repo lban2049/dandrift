@@ -14,7 +14,8 @@ let package = Package(
         .library(name: "QuickRouteCore", targets: ["QuickRouteCore"]),
         .library(name: "QuickRouteCapture", targets: ["QuickRouteCapture"]),
         .library(name: "QuickRouteAdapters", targets: ["QuickRouteAdapters"]),
-        .executable(name: "QuickRouteApp", targets: ["QuickRouteApp"])
+        .executable(name: "QuickRouteApp", targets: ["QuickRouteApp"]),
+        .executable(name: "dandrift", targets: ["QuickRouteCLI"])
     ],
     dependencies: [
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "1.15.0")
@@ -42,6 +43,13 @@ let package = Package(
                 "QuickRouteCapture",
                 "QuickRouteAdapters",
                 .product(name: "KeyboardShortcuts", package: "KeyboardShortcuts")
+            ],
+            swiftSettings: strictConcurrencySettings
+        ),
+        .executableTarget(
+            name: "QuickRouteCLI",
+            dependencies: [
+                "QuickRouteCore"
             ],
             swiftSettings: strictConcurrencySettings
         ),

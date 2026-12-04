@@ -401,6 +401,79 @@ public final class CapturePanelState {
         applyInitialSelectionPolicy()
     }
 
+    // MARK: - Local Agent Staging & Draft Conflict Protection
+
+    /// 本地 Agent 预填草稿错误。
+    public enum AgentStageDraftError: Error, Equatable, Sendable {
+        /// 浮窗当前已有未提交内容或正在提交，拒绝静默覆盖。
+        case draftConflict
+        /// 预填正文与图片均为空。
+        case emptyPayload
+    }
+
+    /// 当前是否允许本地 Agent 预填草稿到浮窗（仅空闲态或 `.allSucceeded` 已完成态允许，有未提交草稿或提交中返回 `false`）。
+    public var canAcceptAgentStagedDraft: Bool {
+        switch phase {
+        case .allSucceeded:
+            return true
+        case .submitting:
+            return false
+        case .editing, .partialFailure:
+            return !hasContent
+        }
+    }
+
+    /// 由本地 Agent 预填草稿到浮窗状态机，并严格校验草稿冲突保护。
+    public func stageAgentDraft(
+        text: String,
+        images: [AttachmentImage],
+        selectedDestinationIDs explicitDestinationIDs: [UUID]?,
+        jikeTopicID: String?,
+        destinations: [DestinationConfig],
+        settings: AppSettings,
+        isMediaHostConfigured: Bool
+    ) throws {
+        guard canAcceptAgentStagedDraft else {
+            throw AgentStageDraftError.draftConflict
+        }
+        let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard hasText || !images.isEmpty else {
+            throw AgentStageDraftError.emptyPayload
+        }
+
+        beginNewSession(
+            destinations: destinations,
+            settings: settings,
+            isMediaHostConfigured: isMediaHostConfigured
+        )
+
+        suppressDraftDebounce = true
+        self.text = text
+        self.images = []
+        for image in images {
+            let normalizedNewPath = normalizeFileURL(image.localURL)
+            let isDuplicate = self.images.contains { existing in
+                existing.id == image.id || normalizeFileURL(existing.localURL) == normalizedNewPath
+            }
+            if !isDuplicate {
+                self.images.append(image)
+            }
+        }
+        if let explicitDestinationIDs {
+            let enabledIDSet = Set(enabledDestinations.map(\.id))
+            self.selectedDestinationIDs = Set(explicitDestinationIDs.filter { enabledIDSet.contains($0) })
+        }
+        if let trimmedTopic = jikeTopicID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !trimmedTopic.isEmpty,
+           isDirectJikeSelected {
+            self.selectedJikeTopicID = trimmedTopic
+            self.selectedJikeTopicOption = resolveJikeTopicOption(forID: trimmedTopic)
+            self.isLoadingJikeTopics = false
+        }
+        suppressDraftDebounce = false
+        scheduleDraftPersistence()
+    }
+
     // MARK: - Jike Topic Selection
 
     /// 切换当前会话选中的即刻圈子 ID（传入 `nil` 或空串表示不选圈子）。

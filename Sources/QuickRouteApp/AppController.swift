@@ -20,8 +20,17 @@ struct SystemWorkspaceOpener: WorkspaceOpening {
 enum SettingsSelection: Hashable {
     case general
     case mediaHosting
+    case agentAccess
     case permissionsAndAbout
     case destination(UUID)
+}
+
+/// `~/.local/bin/dandrift` CLI 软链安装状态。
+enum CLISymlinkInstallState: Equatable {
+    case installedCurrent
+    case installedOtherTarget
+    case notInstalled
+    case conflictRegularFile
 }
 
 /// `QuickRouteApp` 主应用协调器：负责服务装配、全局热键响应、悬浮窗调度与真实多出口分发闭环。
@@ -59,6 +68,9 @@ final class AppController {
     private(set) var recentReceipts: [RecentReceiptRecord] = []
     private(set) var lastWarningNotices: [String] = []
     private(set) var lastReceivedCallbackURL: URL?
+    private(set) var isAgentSocketRunning: Bool = false
+    private(set) var agentSocketErrorMessage: String?
+    private(set) var cliSymlinkInstallState: CLISymlinkInstallState = .notInstalled
 
     var permissionGuidanceMessage: String?
     var transientToastMessage: String?
@@ -90,6 +102,35 @@ final class AppController {
         Bundle.main.bundleIdentifier ?? environment.bundleIdentifier
     }
 
+    var agentSocketPath: String {
+        environment.agentSocketURL().path
+    }
+
+    var bundledCLIExecutablePath: String {
+        let helperURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/dandrift", isDirectory: false)
+        if FileManager.default.isExecutableFile(atPath: helperURL.path) {
+            return helperURL.path
+        }
+        if let sibling = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("dandrift", isDirectory: false),
+           FileManager.default.isExecutableFile(atPath: sibling.path) {
+            return sibling.path
+        }
+        return helperURL.path
+    }
+
+    var isBundledCLIExecutableAvailable: Bool {
+        FileManager.default.isExecutableFile(atPath: bundledCLIExecutablePath)
+    }
+
+    var installedCLISymlinkPath: String {
+        URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".local/bin/dandrift", isDirectory: false)
+            .path
+    }
+
     private var hasBootstrapped = false
     private var bootstrapTask: Task<Void, Never>?
     private var isCapturingScreenshot = false
@@ -104,6 +145,7 @@ final class AppController {
     private let jikeWebSessionLoginController = JikeWebSessionLoginController()
     private let xTokenRefreshCoordinator = XTokenRefreshCoordinator()
     private let jikeTokenRefreshCoordinator = JikeTokenRefreshCoordinator()
+    private let agentSocketController = AgentSocketController()
     @ObservationIgnored
     private lazy var jikeTopicSuggestionCoordinator = JikeTopicSuggestionCoordinator(
         panelState: panelState
@@ -225,11 +267,13 @@ final class AppController {
         showToast("已接收回调：\(first.host ?? "oauth")")
     }
 
-    /// 退出应用前冲刷防抖草稿落盘。
+    /// 退出应用前冲刷防抖草稿落盘并关闭本地 Agent Socket。
     func prepareForTermination() {
         autoCloseTask?.cancel()
         toastTask?.cancel()
         jikeTopicSuggestionCoordinator.cancel()
+        agentSocketController.stop()
+        isAgentSocketRunning = false
         Task {
             await panelState.flushPendingDraftSave()
         }
@@ -433,6 +477,242 @@ final class AppController {
         updated.screenshotWindowShadowEnabled = enabled
         appSettings = updated
         persistSettingsAsync(updated)
+    }
+
+    // MARK: - Local Agent Bridge (CLI & MCP)
+
+    /// 更新本地 Agent 接入设置（开关或策略），即时启停 Socket 监听并持久化。
+    func updateAgentAccessSettings(_ mutate: (inout AgentAccessSettings) -> Void) {
+        var updated = appSettings
+        mutate(&updated.agentAccess)
+        appSettings = updated
+        syncAgentSocketServerState()
+        persistSettingsAsync(updated)
+    }
+
+    func syncAgentSocketServerState() {
+        let status = agentSocketController.sync(
+            isEnabled: appSettings.agentAccess.isEnabled,
+            socketURL: environment.agentSocketURL(),
+            controller: self
+        )
+        isAgentSocketRunning = status.isRunning
+        agentSocketErrorMessage = status.errorMessage
+    }
+
+    func refreshCLISymlinkState() {
+        let linkPath = installedCLISymlinkPath
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: linkPath, isDirectory: &isDir) ||
+            (try? fm.attributesOfItem(atPath: linkPath)) != nil else {
+            cliSymlinkInstallState = .notInstalled
+            return
+        }
+
+        guard let attrs = try? fm.attributesOfItem(atPath: linkPath),
+              let fileType = attrs[.type] as? FileAttributeType else {
+            cliSymlinkInstallState = .notInstalled
+            return
+        }
+
+        guard fileType == .typeSymbolicLink else {
+            cliSymlinkInstallState = .conflictRegularFile
+            return
+        }
+
+        let resolvedTarget = URL(fileURLWithPath: linkPath).resolvingSymlinksInPath().standardizedFileURL.path
+        let currentTarget = URL(fileURLWithPath: bundledCLIExecutablePath).resolvingSymlinksInPath().standardizedFileURL.path
+        cliSymlinkInstallState = (resolvedTarget == currentTarget) ? .installedCurrent : .installedOtherTarget
+    }
+
+    @discardableResult
+    func installCLISymlink() throws -> String {
+        let sourcePath = bundledCLIExecutablePath
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: sourcePath) else {
+            throw AdapterError.fileSystemError(reason: "未找到内置 CLI 可执行文件：\(sourcePath)")
+        }
+
+        let linkURL = URL(fileURLWithPath: installedCLISymlinkPath, isDirectory: false)
+        let binDir = linkURL.deletingLastPathComponent()
+        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+
+        if let attrs = try? fm.attributesOfItem(atPath: linkURL.path),
+           let fileType = attrs[.type] as? FileAttributeType {
+            guard fileType == .typeSymbolicLink else {
+                refreshCLISymlinkState()
+                throw AdapterError.fileSystemError(
+                    reason: "目标路径已存在非软链文件（\(linkURL.path)），请手动检查后重试。"
+                )
+            }
+            try fm.removeItem(at: linkURL)
+        }
+
+        try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: sourcePath)
+        refreshCLISymlinkState()
+        showToast("已安装 CLI 软链到 ~/.local/bin/dandrift")
+        return linkURL.path
+    }
+
+    func copyTextToClipboard(_ text: String, toast: String? = nil) {
+        do {
+            try clipboardService.writeText(text)
+            if let toast {
+                showToast(toast)
+            }
+        } catch {
+            showToast("复制失败：\(error.localizedDescription)")
+        }
+    }
+
+    func copyMCPConfigToClipboard() {
+        let json = AgentSkillTemplate.mcpClientConfigJSON(cliExecutablePath: bundledCLIExecutablePath)
+        copyTextToClipboard(json, toast: "已复制 MCP 配置 JSON")
+    }
+
+    func copyAgentSkillToClipboard() {
+        copyTextToClipboard(resolvedAgentSkillMarkdown(), toast: "已复制 SKILL.md")
+    }
+
+    func openAgentSkillFile() {
+        if let resourceURL = Bundle.main.url(forResource: "SKILL", withExtension: "md"),
+           FileManager.default.fileExists(atPath: resourceURL.path) {
+            if !workspaceOpener.open(resourceURL) {
+                NSWorkspace.shared.activateFileViewerSelecting([resourceURL])
+            }
+            return
+        }
+
+        let supportSkillURL = configStore.directoryURL.appendingPathComponent("SKILL.md", isDirectory: false)
+        do {
+            try FileManager.default.createDirectory(at: configStore.directoryURL, withIntermediateDirectories: true)
+            try AgentSkillTemplate.skillMarkdown.write(to: supportSkillURL, atomically: true, encoding: .utf8)
+            if !workspaceOpener.open(supportSkillURL) {
+                NSWorkspace.shared.activateFileViewerSelecting([supportSkillURL])
+            }
+        } catch {
+            showToast("打开 SKILL.md 失败：\(error.localizedDescription)")
+        }
+    }
+
+    func publishFromAgent(
+        text: String,
+        imagePaths: [String],
+        targets: [DestinationConfig],
+        jikeTopicID: String?
+    ) async throws -> PublishExecutionSummary {
+        let images = try await importImagesFromAgent(paths: imagePaths)
+        let payload = CapturePayload(text: text, images: images, jikeTopicID: jikeTopicID)
+        do {
+            let summary = try await coordinator.publish(
+                payload: payload,
+                destinationIDs: targets.map(\.id),
+                cleanupTempMediaOnSuccess: appSettings.cleanupTempMediaOnSuccess
+            )
+            recentReceipts = await coordinator.recentReceipts
+            await refreshRetryQueue()
+            return summary
+        } catch {
+            await cleanupUnreferencedTempFiles(images.map(\.localURL))
+            throw error
+        }
+    }
+
+    func stageDraftFromAgent(
+        text: String,
+        imagePaths: [String],
+        targets: [DestinationConfig]?,
+        jikeTopicID: String?
+    ) async throws -> AgentStageDraftResult {
+        guard panelState.canAcceptAgentStagedDraft else {
+            throw AgentBridgeError.draftConflict()
+        }
+
+        let images = try await importImagesFromAgent(paths: imagePaths)
+        do {
+            autoCloseTask?.cancel()
+            jikeTopicSuggestionCoordinator.cancel()
+            activePendingRetryItem = nil
+            lastWarningNotices = []
+
+            try panelState.stageAgentDraft(
+                text: text,
+                images: images,
+                selectedDestinationIDs: targets?.map(\.id),
+                jikeTopicID: jikeTopicID,
+                destinations: destinations,
+                settings: appSettings,
+                isMediaHostConfigured: isMediaHostConfigured
+            )
+        } catch CapturePanelState.AgentStageDraftError.draftConflict {
+            await cleanupUnreferencedTempFiles(images.map(\.localURL))
+            throw AgentBridgeError.draftConflict()
+        } catch CapturePanelState.AgentStageDraftError.emptyPayload {
+            await cleanupUnreferencedTempFiles(images.map(\.localURL))
+            throw AgentBridgeError.invalidRequest("正文与图片不能同时为空。")
+        } catch {
+            await cleanupUnreferencedTempFiles(images.map(\.localURL))
+            throw error
+        }
+
+        showAndFocusPanel(forceNewSession: false)
+        NSApp.activate(ignoringOtherApps: true)
+
+        let selectedIDs = panelState.enabledDestinations
+            .map(\.id)
+            .filter { panelState.selectedDestinationIDs.contains($0) }
+            .map(\.uuidString)
+
+        return AgentStageDraftResult(
+            outcome: "staged_in_panel",
+            destinationIDs: selectedIDs,
+            imageCount: images.count,
+            jikeTopicID: panelState.selectedJikeTopicID
+        )
+    }
+
+    func retryFromAgent(itemID: UUID) async throws -> PublishExecutionSummary {
+        let summary = try await coordinator.retry(
+            itemID: itemID,
+            cleanupTempMediaOnSuccess: appSettings.cleanupTempMediaOnSuccess
+        )
+        recentReceipts = await coordinator.recentReceipts
+        await refreshRetryQueue()
+        return summary
+    }
+
+    private func importImagesFromAgent(paths: [String]) async throws -> [AttachmentImage] {
+        var imported: [AttachmentImage] = []
+        do {
+            for path in paths {
+                let sourceURL = URL(fileURLWithPath: path)
+                guard let data = try? Data(contentsOf: sourceURL), NSImage(data: data) != nil else {
+                    throw AgentBridgeError.invalidRequest("图片文件无效或不可解码：\(path)")
+                }
+                let ext = sourceURL.pathExtension.isEmpty ? "png" : sourceURL.pathExtension.lowercased()
+                let mimeType = UTType(filenameExtension: ext)?.preferredMIMEType ?? "image/png"
+                let tempURL = try await tempMediaStore.saveTemporaryImage(
+                    data: data,
+                    fileExtension: ext,
+                    preferredFileName: sourceURL.lastPathComponent
+                )
+                imported.append(AttachmentImage(localURL: tempURL, mimeType: mimeType, createdAt: Date()))
+            }
+            return imported
+        } catch {
+            await cleanupUnreferencedTempFiles(imported.map(\.localURL))
+            throw error
+        }
+    }
+
+    private func resolvedAgentSkillMarkdown() -> String {
+        if let resourceURL = Bundle.main.url(forResource: "SKILL", withExtension: "md"),
+           let content = try? String(contentsOf: resourceURL, encoding: .utf8),
+           !content.isEmpty {
+            return content
+        }
+        return AgentSkillTemplate.skillMarkdown
     }
 
     /// 保存 Cloudflare R2 图床配置及 Keychain 凭据，并立即重建共享 `AdapterDependencies` 与适配器实例。
@@ -1271,6 +1551,8 @@ final class AppController {
             isMediaHostConfigured: self.isMediaHostConfigured
         )
         await self.panelState.restoreDraft()
+        syncAgentSocketServerState()
+        refreshCLISymlinkState()
 
         if !loadedConfig.settings.hasCompletedOnboarding {
             openOnboardingWindow()
