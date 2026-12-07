@@ -15,7 +15,7 @@ let package = Package(
         .library(name: "QuickRouteCapture", targets: ["QuickRouteCapture"]),
         .library(name: "QuickRouteAdapters", targets: ["QuickRouteAdapters"]),
         .executable(name: "QuickRouteApp", targets: ["QuickRouteApp"]),
-        .executable(name: "dandrift", targets: ["QuickRouteCLI"])
+        .executable(name: "dft", targets: ["QuickRouteCLI"])
     ],
     dependencies: [
         .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "1.15.0")

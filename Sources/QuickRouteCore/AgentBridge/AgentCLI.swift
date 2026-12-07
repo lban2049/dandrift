@@ -1,6 +1,6 @@
 import Foundation
 
-/// 解析后的 `dandrift` CLI 命令枚举。
+/// 解析后的 `dft` CLI 命令枚举。
 public enum AgentCLICommand: Equatable, Sendable {
     public struct JikeTopicsOptions: Equatable, Sendable {
         public var text: String?
@@ -119,34 +119,41 @@ public struct AgentCLIRunResult: Equatable, Sendable {
     }
 }
 
-/// 纯 Swift `dandrift` CLI 参数解析器。
+/// 纯 Swift `dft`（兼容别名 `dandrift`）CLI 参数解析器。
 public enum AgentCLIParser: Sendable {
-    public static let helpText = """
-    Dandrift CLI & MCP Bridge (v\(QuickRouteCoreInfo.version))
+    public static let helpText = makeHelpText(commandName: AgentCLISymlinkManager.primaryCommandName)
 
-    Usage:
-      dandrift [--env dev|release] [--launch] [--json] <command> [options]
+    public static func makeHelpText(commandName: String = AgentCLISymlinkManager.primaryCommandName) -> String {
+        """
+        Dandrift CLI & MCP Bridge (v\(QuickRouteCoreInfo.version))
 
-    Commands:
-      status                             查看运行环境、Agent 开关状态与发布策略
-      destinations                       列出已启用出口及其能力摘要
-      jike topics (--text <s> | --stdin) 获取即刻推荐圈子列表 [--to <dest>] [--limit <n>]
-      x split (--text <s> | --stdin)     预览 X 字数权重与自动 Thread 拆条
-      publish --to <dest,...> ...        按策略发布或转入悬浮窗确认 [--text <s>|--stdin] [--image <path>...] [--jike-topic <id>] [--stage]
-      draft ...                          显式预填草稿到悬浮窗 [--to <dest,...>] [--text <s>|--stdin] [--image <path>...] [--jike-topic <id>]
-      retries list                       查看待重试队列摘要
-      retries run <item_id>              增量重试指定待重试项
-      mcp                                启动标准 stdio MCP Server (JSON-RPC 2.0)
+        Usage:
+          \(commandName) [--env dev|release] [--launch] [--json] <command> [options]
 
-    Global Options:
-      --env <dev|release>                指定目标环境（覆盖自动推导与 QUICKROUTE_ENV）
-      --launch                           若应用未运行则尝试后台启动并等待连接
-      --json                             以结构化 JSON 输出结果
-      -h, --help                         显示帮助信息
-      -v, --version                      显示版本号
-    """
+        Commands:
+          status                             查看运行环境、Agent 开关状态与发布策略
+          destinations                       列出已启用出口及其能力摘要
+          jike topics (--text <s> | --stdin) 获取即刻推荐圈子列表 [--to <dest>] [--limit <n>]
+          x split (--text <s> | --stdin)     预览 X 字数权重与自动 Thread 拆条
+          publish --to <dest,...> ...        按策略发布或转入悬浮窗确认 [--text <s>|--stdin] [--image <path>...] [--jike-topic <id>] [--stage]
+          draft ...                          显式预填草稿到悬浮窗 [--to <dest,...>] [--text <s>|--stdin] [--image <path>...] [--jike-topic <id>]
+          retries list                       查看待重试队列摘要
+          retries run <item_id>              增量重试指定待重试项
+          mcp                                启动标准 stdio MCP Server (JSON-RPC 2.0)
 
-    public static func parse(arguments: [String]) throws -> AgentCLIInvocation {
+        Global Options:
+          --env <dev|release>                指定目标环境（覆盖自动推导与 QUICKROUTE_ENV）
+          --launch                           若应用未运行则尝试后台启动并等待连接
+          --json                             以结构化 JSON 输出结果
+          -h, --help                         显示帮助信息
+          -v, --version                      显示版本号
+        """
+    }
+
+    public static func parse(
+        arguments: [String],
+        commandName: String = AgentCLISymlinkManager.primaryCommandName
+    ) throws -> AgentCLIInvocation {
         var envOverride: String?
         var jsonOutput = false
         var launchIfNeeded = false
@@ -216,12 +223,12 @@ public enum AgentCLIParser: Sendable {
             command = .mcp
         case "jike":
             guard rest.first == "topics" else {
-                throw AgentBridgeError.invalidRequest("未知的 jike 子命令，请使用 `dandrift jike topics`。".replacingOccurrences(of: "`", with: ""))
+                throw AgentBridgeError.invalidRequest("未知的 jike 子命令，请使用 \(commandName) jike topics。")
             }
             command = .jikeTopics(try parseJikeTopics(Array(rest.dropFirst())))
         case "x":
             guard rest.first == "split" else {
-                throw AgentBridgeError.invalidRequest("未知的 x 子命令，请使用 dandrift x split。")
+                throw AgentBridgeError.invalidRequest("未知的 x 子命令，请使用 \(commandName) x split。")
             }
             command = .xSplit(try parseXSplit(Array(rest.dropFirst())))
         case "publish":
@@ -239,14 +246,14 @@ public enum AgentCLIParser: Sendable {
                 command = .retriesList
             case "run":
                 guard tail.count == 1, !tail[0].hasPrefix("-") else {
-                    throw AgentBridgeError.invalidRequest("请提供待重试条目 ID：dandrift retries run <item_id>。")
+                    throw AgentBridgeError.invalidRequest("请提供待重试条目 ID：\(commandName) retries run <item_id>。")
                 }
                 command = .retriesRun(itemID: tail[0])
             default:
                 throw AgentBridgeError.invalidRequest("未知的 retries 子命令 '\(sub)'，请使用 list 或 run。")
             }
         default:
-            throw AgentBridgeError.invalidRequest("未知命令 '\(subcommand)'。请运行 dandrift --help 查看用法。")
+            throw AgentBridgeError.invalidRequest("未知命令 '\(subcommand)'。请运行 \(commandName) --help 查看用法。")
         }
 
         return AgentCLIInvocation(
@@ -444,21 +451,37 @@ public struct AgentCLIRunner: Sendable {
         self.transportFactory = transportFactory
     }
 
+    public static func resolvedCommandName(executablePath: String?) -> String {
+        guard let executablePath, !executablePath.isEmpty else {
+            return AgentCLISymlinkManager.primaryCommandName
+        }
+        let baseName = URL(fileURLWithPath: executablePath).lastPathComponent
+        if baseName == AgentCLISymlinkManager.legacyAliasCommandName {
+            return AgentCLISymlinkManager.legacyAliasCommandName
+        }
+        return AgentCLISymlinkManager.primaryCommandName
+    }
+
     public func run(arguments: [String]) async -> AgentCLIRunResult {
         var wantJSON = arguments.contains("--json")
+        let commandName = Self.resolvedCommandName(executablePath: executablePath)
         do {
-            let invocation = try AgentCLIParser.parse(arguments: arguments)
+            let invocation = try AgentCLIParser.parse(arguments: arguments, commandName: commandName)
             wantJSON = invocation.jsonOutput
 
             switch invocation.command {
             case .help:
-                return AgentCLIRunResult(exitCode: 0, stdout: AgentCLIParser.helpText + "\n", stderr: "")
+                return AgentCLIRunResult(
+                    exitCode: 0,
+                    stdout: AgentCLIParser.makeHelpText(commandName: commandName) + "\n",
+                    stderr: ""
+                )
 
             case .version:
                 if wantJSON {
                     return AgentCLIRunResult(exitCode: 0, stdout: "{\"version\":\"\(QuickRouteCoreInfo.version)\"}\n", stderr: "")
                 }
-                return AgentCLIRunResult(exitCode: 0, stdout: "dandrift \(QuickRouteCoreInfo.version)\n", stderr: "")
+                return AgentCLIRunResult(exitCode: 0, stdout: "\(commandName) \(QuickRouteCoreInfo.version)\n", stderr: "")
 
             case .mcp:
                 let env = try QuickRouteEnvironment.resolveForCLI(

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- 将本地 Agent CLI 主命令名称由 `dandrift` 更名为更简短的 **`dft`**，并保留 `dandrift` 兼容软链别名（#149）：
+  - **构建与打包（`Package.swift`、`scripts/build-app.sh`）**：`QuickRouteCLI` executable product 更名为 `dft`，打包时编译 `--product dft` 并内置到 `Contents/Helpers/dft`（在 `codesign --deep` 前就位）。
+  - **核心 CLI 与 Skill 模板（`QuickRouteCore`）**：`AgentCLIParser.helpText`、子命令错误提示与 `--version` 主命令名默认切换为 `dft`（支持按 `argv[0]` basename 动态匹配 `dft`/`dandrift`），保持 `resolvingSymlinksInPath()` 环境自推导逻辑；同步更新 `AgentSkillTemplate` 与 `docs/agent-skill/SKILL.md`（保留 MCP server key 与 `serverName: "dandrift"` 品牌标识）；新增 `AgentCLISymlinkManager` 统一管理主软链与兼容别名软链及冲突保护。
+  - **主应用与设置 UI（`QuickRouteApp`）**：`AppController.bundledCLIExecutablePath` 指向 `Contents/Helpers/dft`（保留旧路径兼容回退检查）；`installedCLISymlinkPath` 主软链切换为 `~/.local/bin/dft`，安装时同步维护 `~/.local/bin/dandrift -> Contents/Helpers/dft` 兼容软链（遇到普通文件冲突时保留原文件不覆盖并提示）；同步更新 `AgentAccessSettingsView` 文案与路径展示。
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/01`–`05`、`README.md`、`README.en.md`（新增 `TC-AGENT-11`），并在 `Tests/QuickRouteTests/AgentBridgeTests.swift` 更新并补充了 CLI 帮助/版本/软链环境推导、`build-app.sh` 打包校验与临时目录隔离的 `AgentCLISymlinkManager` 单元测试。
+
 ### Added
 - X 渠道支持**可配置超 280 加权字符长文发布策略**（`XDestinationSettings.longPostStrategy`，适配 X Premium 长推文与普通账号自动降级拆条，#148）：
   - **配置模型与向后兼容（`QuickRouteCore`）**：`XDestinationSettings` 新增 `LongPostStrategy` 枚举（`.autoSplitThread` 默认自动拆 Thread、`.singlePostWithThreadFallback` 单条优先且遇明确超限错误自动降级拆 Thread、`.singlePostOnly` 仅发单条 X Premium 长文），旧版缺失该字段的 JSON 无损解码回退 `.autoSplitThread`；

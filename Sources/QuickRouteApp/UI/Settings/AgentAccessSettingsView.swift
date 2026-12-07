@@ -27,6 +27,9 @@ struct AgentAccessSettingsView: View {
     private var cliSymlinkBadge: (text: String, color: Color) {
         switch controller.cliSymlinkInstallState {
         case .installedCurrent:
+            if controller.legacyCLISymlinkInstallState == .conflictRegularFile {
+                return ("主命令已安装（别名冲突）", .orange)
+            }
             return ("已安装", .green)
         case .installedOtherTarget:
             return ("指向其他路径", .orange)
@@ -47,7 +50,7 @@ struct AgentAccessSettingsView: View {
                 SettingsPageHeader(
                     systemImage: "terminal",
                     title: "本地 Agent 接入",
-                    subtitle: "通过同用户 Unix Socket 桥接 CLI (dandrift) 与 stdio MCP Server，零独立 Keychain 弹窗"
+                    subtitle: "通过同用户 Unix Socket 桥接 CLI (dft / dandrift) 与 stdio MCP Server，零独立 Keychain 弹窗"
                 ) {
                     HStack(spacing: 10) {
                         StatusPill(text: statusBadge.text, color: statusBadge.color)
@@ -135,7 +138,7 @@ struct AgentAccessSettingsView: View {
                     }
                 }
 
-                SettingsSection("CLI 工具 (dandrift)", systemImage: "apple.terminal") {
+                SettingsSection("CLI 工具 (dft)", systemImage: "apple.terminal") {
                     StatusPill(text: cliSymlinkBadge.text, color: cliSymlinkBadge.color)
                 } content: {
                     HStack(alignment: .center, spacing: 16) {
@@ -153,7 +156,12 @@ struct AgentAccessSettingsView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                        Button(controller.cliSymlinkInstallState == .installedCurrent ? "更新软链" : "安装到 ~/.local/bin") {
+                        Button(
+                            controller.cliSymlinkInstallState == .installedCurrent &&
+                            controller.legacyCLISymlinkInstallState == .installedCurrent
+                                ? "更新软链"
+                                : "安装到 ~/.local/bin"
+                        ) {
                             installSymlink()
                         }
                         .controlSize(.small)
@@ -166,10 +174,22 @@ struct AgentAccessSettingsView: View {
                     SettingsCardDivider()
 
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("软链路径：\(controller.installedCLISymlinkPath)")
+                        Text("主命令软链：\(controller.installedCLISymlinkPath)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .textSelection(.enabled)
+
+                        Text("兼容别名软链：\(controller.legacyAliasCLISymlinkPath) → dft")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+
+                        if controller.legacyCLISymlinkInstallState == .conflictRegularFile {
+                            Text("提示：\(controller.legacyAliasCLISymlinkPath) 已存在非软链普通文件，已保留原文件未覆盖；主命令 dft 可正常使用。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
 
                         Text("若终端提示 command not found，请确保 PATH 包含 ~/.local/bin（例如 export PATH=\"$HOME/.local/bin:$PATH\"）。")
                             .font(.system(size: 11))
@@ -223,7 +243,7 @@ struct AgentAccessSettingsView: View {
                                     .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                             )
 
-                        Text("终端型 Agent（Claude Code / Codex 等）推荐使用 dandrift CLI + SKILL.md，按需调用零常驻上下文开销。")
+                        Text("终端型 Agent（Claude Code / Codex 等）推荐使用 dft CLI（保留 dandrift 兼容别名）+ SKILL.md，按需调用零常驻上下文开销。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -243,8 +263,16 @@ struct AgentAccessSettingsView: View {
 
     private func installSymlink() {
         do {
-            let path = try controller.installCLISymlink()
-            showFeedback("已安装软链：\(path)", isError: false)
+            let result = try controller.installCLISymlink()
+            switch result.legacyAliasOutcome {
+            case .installed:
+                showFeedback("已安装主命令软链 \(result.primaryPath) 与兼容别名 \(result.legacyAliasPath)。", isError: false)
+            case .skippedConflictRegularFile:
+                showFeedback(
+                    "已安装主命令软链 \(result.primaryPath)；但兼容别名路径 \(result.legacyAliasPath) 存在非软链文件，已保留未覆盖。",
+                    isError: true
+                )
+            }
         } catch {
             showFeedback(error.localizedDescription, isError: true)
         }

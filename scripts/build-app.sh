@@ -60,11 +60,11 @@ RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 echo "[Dandrift] Building ${APP_BUNDLE_BASENAME} (env=${APP_ENV}, config=${BUILD_CONFIG}, id=${BUNDLE_IDENTIFIER})..."
 cd "${ROOT_DIR}"
 swift build -c "${BUILD_CONFIG}" --product QuickRouteApp
-swift build -c "${BUILD_CONFIG}" --product dandrift
+swift build -c "${BUILD_CONFIG}" --product dft
 
 BIN_DIR="$(swift build -c "${BUILD_CONFIG}" --show-bin-path)"
 EXECUTABLE_SRC="${BIN_DIR}/QuickRouteApp"
-CLI_EXECUTABLE_SRC="${BIN_DIR}/dandrift"
+CLI_EXECUTABLE_SRC="${BIN_DIR}/dft"
 
 if [[ ! -x "${EXECUTABLE_SRC}" ]]; then
   echo "Error: Built executable not found at ${EXECUTABLE_SRC}" >&2
@@ -90,8 +90,8 @@ mkdir -p "${MACOS_DIR}" "${HELPERS_DIR}" "${RESOURCES_DIR}"
 
 cp "${EXECUTABLE_SRC}" "${MACOS_DIR}/${BUNDLE_EXECUTABLE}"
 chmod +x "${MACOS_DIR}/${BUNDLE_EXECUTABLE}"
-cp "${CLI_EXECUTABLE_SRC}" "${HELPERS_DIR}/dandrift"
-chmod +x "${HELPERS_DIR}/dandrift"
+cp "${CLI_EXECUTABLE_SRC}" "${HELPERS_DIR}/dft"
+chmod +x "${HELPERS_DIR}/dft"
 cp "${ICON_ICNS}" "${RESOURCES_DIR}/AppIcon.icns"
 if [[ -f "${ROOT_DIR}/docs/agent-skill/SKILL.md" ]]; then
   cp "${ROOT_DIR}/docs/agent-skill/SKILL.md" "${RESOURCES_DIR}/SKILL.md"

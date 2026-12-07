@@ -697,6 +697,35 @@ struct AgentBridgeTests {
         let failRun = await failRunner.run(arguments: ["status", "--json"])
         #expect(failRun.exitCode != 0)
         #expect(failRun.stdout.contains("\"ok\":false") || failRun.stdout.contains("\"ok\" : false"))
+
+        // Help & version output default to `dft`, and dynamically match `dandrift` when invoked via alias basename
+        #expect(AgentCLIParser.helpText.contains("dft [--env dev|release]"))
+        let dftRunner = AgentCLIRunner(
+            executablePath: "/Applications/Dandrift.app/Contents/Helpers/dft",
+            stdinProvider: { Data() },
+            transportFactory: { _, _ in transport }
+        )
+        let dftHelp = await dftRunner.run(arguments: ["--help"])
+        #expect(dftHelp.exitCode == 0)
+        #expect(dftHelp.stdout.contains("dft [--env dev|release]"))
+        let dftVersion = await dftRunner.run(arguments: ["--version"])
+        #expect(dftVersion.exitCode == 0)
+        #expect(dftVersion.stdout == "dft \(QuickRouteCoreInfo.version)\n")
+        let dftUnknown = await dftRunner.run(arguments: ["unknown-cmd"])
+        #expect(dftUnknown.exitCode != 0)
+        #expect(dftUnknown.stderr.contains("dft --help"))
+
+        let aliasRunner = AgentCLIRunner(
+            executablePath: "/tmp/local/bin/dandrift",
+            stdinProvider: { Data() },
+            transportFactory: { _, _ in transport }
+        )
+        let aliasVersion = await aliasRunner.run(arguments: ["--version"])
+        #expect(aliasVersion.exitCode == 0)
+        #expect(aliasVersion.stdout == "dandrift \(QuickRouteCoreInfo.version)\n")
+        let aliasUnknown = await aliasRunner.run(arguments: ["unknown-cmd"])
+        #expect(aliasUnknown.exitCode != 0)
+        #expect(aliasUnknown.stderr.contains("dandrift --help"))
     }
 
     // MARK: - TC-AGENT-08: MCP stdio JSON-RPC 2.0 Server
@@ -809,13 +838,13 @@ struct AgentBridgeTests {
 
     // MARK: - TC-AGENT-09 & TC-AGENT-10: Environment Auto-Detection, SKILL.md & Packaging
 
-    @Test("TC-AGENT-09: CLI environment auto-detection and SKILL.md consistency")
+    @Test("TC-AGENT-09: CLI environment auto-detection (including symlinks) and SKILL.md consistency")
     func cliEnvironmentResolutionAndSkillConsistency() throws {
         // Explicit override wins
         #expect(
             try QuickRouteEnvironment.resolveForCLI(
                 explicitEnv: "release",
-                executablePath: "/Users/test/build/Dandrift-Dev.app/Contents/Helpers/dandrift",
+                executablePath: "/Users/test/build/Dandrift-Dev.app/Contents/Helpers/dft",
                 environment: ["QUICKROUTE_ENV": "dev"]
             ) == .release
         )
@@ -823,7 +852,7 @@ struct AgentBridgeTests {
         #expect(
             try QuickRouteEnvironment.resolveForCLI(
                 explicitEnv: nil,
-                executablePath: "/Applications/Dandrift.app/Contents/Helpers/dandrift",
+                executablePath: "/Applications/Dandrift.app/Contents/Helpers/dft",
                 environment: ["QUICKROUTE_ENV": "dev"]
             ) == .development
         )
@@ -831,7 +860,7 @@ struct AgentBridgeTests {
         #expect(
             try QuickRouteEnvironment.resolveForCLI(
                 explicitEnv: nil,
-                executablePath: "/Applications/Dandrift.app/Contents/Helpers/dandrift",
+                executablePath: "/Applications/Dandrift.app/Contents/Helpers/dft",
                 environment: [:]
             ) == .release
         )
@@ -839,7 +868,7 @@ struct AgentBridgeTests {
         #expect(
             try QuickRouteEnvironment.resolveForCLI(
                 explicitEnv: nil,
-                executablePath: "/Users/test/build/dev.noindex/Dandrift-Dev.app/Contents/Helpers/dandrift",
+                executablePath: "/Users/test/build/dev.noindex/Dandrift-Dev.app/Contents/Helpers/dft",
                 environment: [:]
             ) == .development
         )
@@ -847,10 +876,62 @@ struct AgentBridgeTests {
         #expect(
             try QuickRouteEnvironment.resolveForCLI(
                 explicitEnv: nil,
-                executablePath: "/Users/test/.build/debug/dandrift",
+                executablePath: "/Users/test/.build/debug/dft",
                 environment: [:]
             ) == .development
         )
+
+        // Symlinks in temporary bin directory resolve target environment via resolvingSymlinksInPath()
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("qr-agent-env-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let releaseHelper = tempRoot.appendingPathComponent("Dandrift.app/Contents/Helpers/dft")
+        let devHelper = tempRoot.appendingPathComponent("Dandrift-Dev.app/Contents/Helpers/dft")
+        let binDir = tempRoot.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: releaseHelper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: devHelper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: releaseHelper)
+        try Data("#!/bin/sh\n".utf8).write(to: devHelper)
+
+        let releaseDftLink = binDir.appendingPathComponent("dft")
+        let releaseAliasLink = binDir.appendingPathComponent("dandrift")
+        try FileManager.default.createSymbolicLink(at: releaseDftLink, withDestinationURL: releaseHelper)
+        try FileManager.default.createSymbolicLink(at: releaseAliasLink, withDestinationURL: releaseHelper)
+        #expect(
+            try QuickRouteEnvironment.resolveForCLI(
+                explicitEnv: nil,
+                executablePath: releaseDftLink.path,
+                environment: [:]
+            ) == .release
+        )
+        #expect(
+            try QuickRouteEnvironment.resolveForCLI(
+                explicitEnv: nil,
+                executablePath: releaseAliasLink.path,
+                environment: [:]
+            ) == .release
+        )
+
+        let devDftLink = binDir.appendingPathComponent("dft-dev")
+        try FileManager.default.createSymbolicLink(at: devDftLink, withDestinationURL: devHelper)
+        #expect(
+            try QuickRouteEnvironment.resolveForCLI(
+                explicitEnv: nil,
+                executablePath: devDftLink.path,
+                environment: [:]
+            ) == .development
+        )
+
+        // MCP config JSON points to Contents/Helpers/dft while preserving "dandrift" server key
+        let mcpConfig = AgentSkillTemplate.mcpClientConfigJSON(
+            cliExecutablePath: "/Applications/Dandrift.app/Contents/Helpers/dft"
+        )
+        #expect(mcpConfig.contains("\"dandrift\""))
+        #expect(mcpConfig.contains("/Applications/Dandrift.app/Contents/Helpers/dft"))
+        #expect(mcpConfig.contains("\"args\": [\"mcp\"]"))
 
         // SKILL.md matches built-in template
         let repoRoot = URL(fileURLWithPath: #filePath)
@@ -862,10 +943,11 @@ struct AgentBridgeTests {
             encoding: .utf8
         )
         #expect(skillFile == AgentSkillTemplate.skillMarkdown)
+        #expect(skillFile.contains("dft status --json"))
     }
 
-    @Test("TC-AGENT-10: Packaging script builds and bundles Contents/Helpers/dandrift and SKILL.md")
-    func buildScriptBundlesDandriftBinary() throws {
+    @Test("TC-AGENT-10: Packaging script builds and bundles Contents/Helpers/dft and SKILL.md")
+    func buildScriptBundlesDftBinary() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -874,10 +956,81 @@ struct AgentBridgeTests {
             contentsOf: repoRoot.appendingPathComponent("scripts/build-app.sh"),
             encoding: .utf8
         )
-        #expect(buildScript.contains("--product dandrift"))
+        #expect(buildScript.contains("--product dft"))
         #expect(buildScript.contains("Contents/Helpers") || buildScript.contains("HELPERS_DIR"))
-        #expect(buildScript.contains("dandrift"))
+        #expect(buildScript.contains("${HELPERS_DIR}/dft"))
         #expect(buildScript.contains("SKILL.md"))
+    }
+
+    @Test("TC-AGENT-11: Symlink manager installs dft and dandrift alias while protecting regular files")
+    func cliSymlinkManagerInstallAndConflictProtection() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+            .appendingPathComponent("qr-agent-symlink-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let binDir = tempRoot.appendingPathComponent("local-bin", isDirectory: true)
+        let v1Exec = tempRoot.appendingPathComponent("v1/Dandrift.app/Contents/Helpers/dft")
+        let v2Exec = tempRoot.appendingPathComponent("v2/Dandrift.app/Contents/Helpers/dft")
+        try fm.createDirectory(at: v1Exec.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.createDirectory(at: v2Exec.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\necho v1\n".utf8).write(to: v1Exec)
+        try Data("#!/bin/sh\necho v2\n".utf8).write(to: v2Exec)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: v1Exec.path)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: v2Exec.path)
+
+        // 1. Fresh install creates binDir, primary `dft`, and compatibility alias `dandrift`
+        let initialInspect = AgentCLISymlinkManager.inspect(binDirectoryURL: binDir, targetExecutablePath: v1Exec.path)
+        #expect(initialInspect.primaryState == .notInstalled)
+        #expect(initialInspect.legacyAliasState == .notInstalled)
+
+        let firstInstall = try AgentCLISymlinkManager.install(binDirectoryURL: binDir, targetExecutablePath: v1Exec.path)
+        #expect(firstInstall.primaryPath == binDir.appendingPathComponent("dft").path)
+        #expect(firstInstall.legacyAliasPath == binDir.appendingPathComponent("dandrift").path)
+        #expect(firstInstall.legacyAliasOutcome == .installed)
+
+        let afterFirst = AgentCLISymlinkManager.inspect(binDirectoryURL: binDir, targetExecutablePath: v1Exec.path)
+        #expect(afterFirst.primaryState == .installedCurrent)
+        #expect(afterFirst.legacyAliasState == .installedCurrent)
+
+        // 2. Switching executable target detects installedOtherTarget and updates both symlinks
+        let beforeUpgrade = AgentCLISymlinkManager.inspect(binDirectoryURL: binDir, targetExecutablePath: v2Exec.path)
+        #expect(beforeUpgrade.primaryState == .installedOtherTarget)
+        #expect(beforeUpgrade.legacyAliasState == .installedOtherTarget)
+
+        let upgradeResult = try AgentCLISymlinkManager.install(binDirectoryURL: binDir, targetExecutablePath: v2Exec.path)
+        #expect(upgradeResult.legacyAliasOutcome == .installed)
+        let afterUpgrade = AgentCLISymlinkManager.inspect(binDirectoryURL: binDir, targetExecutablePath: v2Exec.path)
+        #expect(afterUpgrade.primaryState == .installedCurrent)
+        #expect(afterUpgrade.legacyAliasState == .installedCurrent)
+
+        // 3. Regular file at legacy alias `dandrift` is preserved; `dft` still installs cleanly
+        let legacyAliasURL = binDir.appendingPathComponent("dandrift")
+        try fm.removeItem(at: legacyAliasURL)
+        try Data("user-custom-dandrift-script".utf8).write(to: legacyAliasURL)
+
+        let legacyConflictResult = try AgentCLISymlinkManager.install(
+            binDirectoryURL: binDir,
+            targetExecutablePath: v1Exec.path
+        )
+        #expect(legacyConflictResult.legacyAliasOutcome == .skippedConflictRegularFile)
+        #expect(try String(contentsOf: legacyAliasURL, encoding: .utf8) == "user-custom-dandrift-script")
+        let afterLegacyConflict = AgentCLISymlinkManager.inspect(binDirectoryURL: binDir, targetExecutablePath: v1Exec.path)
+        #expect(afterLegacyConflict.primaryState == .installedCurrent)
+        #expect(afterLegacyConflict.legacyAliasState == .conflictRegularFile)
+
+        // 4. Regular file at primary `dft` rejects overwrite and preserves user file
+        let primaryURL = binDir.appendingPathComponent("dft")
+        try fm.removeItem(at: primaryURL)
+        try Data("user-custom-dft-binary".utf8).write(to: primaryURL)
+
+        #expect(throws: AdapterError.self) {
+            try AgentCLISymlinkManager.install(binDirectoryURL: binDir, targetExecutablePath: v1Exec.path)
+        }
+        #expect(try String(contentsOf: primaryURL, encoding: .utf8) == "user-custom-dft-binary")
+        let afterPrimaryConflict = AgentCLISymlinkManager.inspect(binDirectoryURL: binDir, targetExecutablePath: v1Exec.path)
+        #expect(afterPrimaryConflict.primaryState == .conflictRegularFile)
     }
 }
 

@@ -25,13 +25,8 @@ enum SettingsSelection: Hashable {
     case destination(UUID)
 }
 
-/// `~/.local/bin/dandrift` CLI 软链安装状态。
-enum CLISymlinkInstallState: Equatable {
-    case installedCurrent
-    case installedOtherTarget
-    case notInstalled
-    case conflictRegularFile
-}
+/// `~/.local/bin/dft`（及兼容别名 `~/.local/bin/dandrift`）CLI 软链安装状态。
+typealias CLISymlinkInstallState = AgentCLISymlinkInstallState
 
 /// `QuickRouteApp` 主应用协调器：负责服务装配、全局热键响应、悬浮窗调度与真实多出口分发闭环。
 @MainActor
@@ -71,6 +66,7 @@ final class AppController {
     private(set) var isAgentSocketRunning: Bool = false
     private(set) var agentSocketErrorMessage: String?
     private(set) var cliSymlinkInstallState: CLISymlinkInstallState = .notInstalled
+    private(set) var legacyCLISymlinkInstallState: CLISymlinkInstallState = .notInstalled
 
     var permissionGuidanceMessage: String?
     var transientToastMessage: String?
@@ -107,16 +103,28 @@ final class AppController {
     }
 
     var bundledCLIExecutablePath: String {
+        let fm = FileManager.default
         let helperURL = Bundle.main.bundleURL
-            .appendingPathComponent("Contents/Helpers/dandrift", isDirectory: false)
-        if FileManager.default.isExecutableFile(atPath: helperURL.path) {
+            .appendingPathComponent("Contents/Helpers/dft", isDirectory: false)
+        if fm.isExecutableFile(atPath: helperURL.path) {
             return helperURL.path
         }
         if let sibling = Bundle.main.executableURL?
             .deletingLastPathComponent()
-            .appendingPathComponent("dandrift", isDirectory: false),
-           FileManager.default.isExecutableFile(atPath: sibling.path) {
+            .appendingPathComponent("dft", isDirectory: false),
+           fm.isExecutableFile(atPath: sibling.path) {
             return sibling.path
+        }
+        let legacyHelperURL = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/dandrift", isDirectory: false)
+        if fm.isExecutableFile(atPath: legacyHelperURL.path) {
+            return legacyHelperURL.path
+        }
+        if let legacySibling = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("dandrift", isDirectory: false),
+           fm.isExecutableFile(atPath: legacySibling.path) {
+            return legacySibling.path
         }
         return helperURL.path
     }
@@ -126,9 +134,11 @@ final class AppController {
     }
 
     var installedCLISymlinkPath: String {
-        URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".local/bin/dandrift", isDirectory: false)
-            .path
+        AgentCLISymlinkManager.primarySymlinkURL().path
+    }
+
+    var legacyAliasCLISymlinkPath: String {
+        AgentCLISymlinkManager.legacyAliasSymlinkURL().path
     }
 
     private var hasBootstrapped = false
@@ -501,58 +511,22 @@ final class AppController {
     }
 
     func refreshCLISymlinkState() {
-        let linkPath = installedCLISymlinkPath
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: linkPath, isDirectory: &isDir) ||
-            (try? fm.attributesOfItem(atPath: linkPath)) != nil else {
-            cliSymlinkInstallState = .notInstalled
-            return
-        }
-
-        guard let attrs = try? fm.attributesOfItem(atPath: linkPath),
-              let fileType = attrs[.type] as? FileAttributeType else {
-            cliSymlinkInstallState = .notInstalled
-            return
-        }
-
-        guard fileType == .typeSymbolicLink else {
-            cliSymlinkInstallState = .conflictRegularFile
-            return
-        }
-
-        let resolvedTarget = URL(fileURLWithPath: linkPath).resolvingSymlinksInPath().standardizedFileURL.path
-        let currentTarget = URL(fileURLWithPath: bundledCLIExecutablePath).resolvingSymlinksInPath().standardizedFileURL.path
-        cliSymlinkInstallState = (resolvedTarget == currentTarget) ? .installedCurrent : .installedOtherTarget
+        let inspection = AgentCLISymlinkManager.inspect(targetExecutablePath: bundledCLIExecutablePath)
+        cliSymlinkInstallState = inspection.primaryState
+        legacyCLISymlinkInstallState = inspection.legacyAliasState
     }
 
     @discardableResult
-    func installCLISymlink() throws -> String {
-        let sourcePath = bundledCLIExecutablePath
-        let fm = FileManager.default
-        guard fm.isExecutableFile(atPath: sourcePath) else {
-            throw AdapterError.fileSystemError(reason: "未找到内置 CLI 可执行文件：\(sourcePath)")
-        }
-
-        let linkURL = URL(fileURLWithPath: installedCLISymlinkPath, isDirectory: false)
-        let binDir = linkURL.deletingLastPathComponent()
-        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
-
-        if let attrs = try? fm.attributesOfItem(atPath: linkURL.path),
-           let fileType = attrs[.type] as? FileAttributeType {
-            guard fileType == .typeSymbolicLink else {
-                refreshCLISymlinkState()
-                throw AdapterError.fileSystemError(
-                    reason: "目标路径已存在非软链文件（\(linkURL.path)），请手动检查后重试。"
-                )
-            }
-            try fm.removeItem(at: linkURL)
-        }
-
-        try fm.createSymbolicLink(atPath: linkURL.path, withDestinationPath: sourcePath)
+    func installCLISymlink() throws -> AgentCLISymlinkInstallResult {
+        let result = try AgentCLISymlinkManager.install(targetExecutablePath: bundledCLIExecutablePath)
         refreshCLISymlinkState()
-        showToast("已安装 CLI 软链到 ~/.local/bin/dandrift")
-        return linkURL.path
+        switch result.legacyAliasOutcome {
+        case .installed:
+            showToast("已安装 CLI 软链到 ~/.local/bin/dft（含兼容别名 dandrift）")
+        case .skippedConflictRegularFile:
+            showToast("已安装 dft 软链；~/.local/bin/dandrift 为普通文件已保留")
+        }
+        return result
     }
 
     func copyTextToClipboard(_ text: String, toast: String? = nil) {

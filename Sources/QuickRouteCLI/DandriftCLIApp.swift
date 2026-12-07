@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import QuickRouteCore
 
-/// `dandrift` 单二进制双模式入口（CLI 模式与 `dandrift mcp` stdio 服务模式）。
+/// `dft`（兼容别名 `dandrift`）单二进制双模式入口（CLI 模式与 `dft mcp` stdio 服务模式）。
 @main
 enum DandriftCLIApp {
     static func main() async {
