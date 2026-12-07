@@ -541,16 +541,23 @@ public struct XAdapter: DestinationAdapter, Sendable {
     private static let webIntentBaseURL = "https://x.com/intent/post"
 
     private enum ResolvedMode: Sendable {
-        case oauth2PKCE(clientID: String, redirectURI: String, accessToken: String)
+        case oauth2PKCE(
+            clientID: String,
+            redirectURI: String,
+            accessToken: String,
+            longPostStrategy: XDestinationSettings.LongPostStrategy
+        )
         case typefullyAPI(
             socialSetID: String,
             publishMode: XDestinationSettings.TypefullyPublishMode,
-            apiKey: String
+            apiKey: String,
+            longPostStrategy: XDestinationSettings.LongPostStrategy
         )
         case bufferAPI(
             channelID: String,
             publishMode: XDestinationSettings.BufferPublishMode,
-            apiKey: String
+            apiKey: String,
+            longPostStrategy: XDestinationSettings.LongPostStrategy
         )
         case webIntent
     }
@@ -892,7 +899,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
         switch try resolveConfiguration() {
         case .webIntent:
             return "X 网页 Intent 兜底模式已就绪（无需 API 密钥）。"
-        case let .oauth2PKCE(clientID, _, accessToken):
+        case let .oauth2PKCE(clientID, _, accessToken, _):
             var request = URLRequest(url: Self.usersMeURL)
             request.httpMethod = "GET"
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -910,9 +917,9 @@ public struct XAdapter: DestinationAdapter, Sendable {
                 return "X OAuth 连接成功（@\(username)）。"
             }
             return "X OAuth 连接成功。"
-        case let .typefullyAPI(socialSetID, _, apiKey):
+        case let .typefullyAPI(socialSetID, _, apiKey, _):
             return try await testTypefullyConnection(socialSetID: socialSetID, apiKey: apiKey)
-        case let .bufferAPI(channelID, _, apiKey):
+        case let .bufferAPI(channelID, _, apiKey, _):
             return try await testBufferConnection(channelID: channelID, apiKey: apiKey)
         }
     }
@@ -924,25 +931,28 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
 
         switch try resolveConfiguration() {
-        case let .oauth2PKCE(clientID, _, accessToken):
+        case let .oauth2PKCE(clientID, _, accessToken, longPostStrategy):
             return try await sendViaBYOK(
                 payload: payload,
                 clientID: clientID,
-                initialToken: accessToken
+                initialToken: accessToken,
+                longPostStrategy: longPostStrategy
             )
-        case let .typefullyAPI(socialSetID, publishMode, apiKey):
+        case let .typefullyAPI(socialSetID, publishMode, apiKey, longPostStrategy):
             return try await sendViaTypefully(
                 payload: payload,
                 socialSetID: socialSetID,
                 publishMode: publishMode,
-                apiKey: apiKey
+                apiKey: apiKey,
+                longPostStrategy: longPostStrategy
             )
-        case let .bufferAPI(channelID, publishMode, apiKey):
+        case let .bufferAPI(channelID, publishMode, apiKey, longPostStrategy):
             return try await sendViaBuffer(
                 payload: payload,
                 channelID: channelID,
                 publishMode: publishMode,
-                apiKey: apiKey
+                apiKey: apiKey,
+                longPostStrategy: longPostStrategy
             )
         case .webIntent:
             return try sendViaWebIntent(payload: payload)
@@ -976,7 +986,12 @@ public struct XAdapter: DestinationAdapter, Sendable {
                 throw AdapterError.missingCredential(key: accessTokenKeychainKey)
             }
 
-            return .oauth2PKCE(clientID: clientID, redirectURI: redirectURI, accessToken: storedToken)
+            return .oauth2PKCE(
+                clientID: clientID,
+                redirectURI: redirectURI,
+                accessToken: storedToken,
+                longPostStrategy: settings.longPostStrategy
+            )
         case .typefullyAPI:
             let socialSetID = settings.typefullySocialSetID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !socialSetID.isEmpty else {
@@ -997,7 +1012,8 @@ public struct XAdapter: DestinationAdapter, Sendable {
             return .typefullyAPI(
                 socialSetID: socialSetID,
                 publishMode: settings.typefullyPublishMode,
-                apiKey: apiKey
+                apiKey: apiKey,
+                longPostStrategy: settings.longPostStrategy
             )
         case .bufferAPI:
             let channelID = settings.bufferChannelID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1019,7 +1035,8 @@ public struct XAdapter: DestinationAdapter, Sendable {
             return .bufferAPI(
                 channelID: channelID,
                 publishMode: settings.bufferPublishMode,
-                apiKey: apiKey
+                apiKey: apiKey,
+                longPostStrategy: settings.longPostStrategy
             )
         }
     }
@@ -1029,7 +1046,8 @@ public struct XAdapter: DestinationAdapter, Sendable {
     private func sendViaBYOK(
         payload: CapturePayload,
         clientID: String,
-        initialToken: String
+        initialToken: String,
+        longPostStrategy: XDestinationSettings.LongPostStrategy
     ) async throws -> PublishReceipt {
         var currentToken = initialToken
         var mediaIDs: [String] = []
@@ -1047,8 +1065,75 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
 
         let segments = Self.threadSegments(for: payload.text)
-        let tweetTexts = segments.isEmpty ? [payload.text] : segments
+        guard segments.count > 1 else {
+            let singleText = segments.isEmpty ? [payload.text] : segments
+            return try await publishBYOKTweets(
+                tweetTexts: singleText,
+                mediaIDs: mediaIDs,
+                clientID: clientID,
+                initialToken: currentToken,
+                detail: nil
+            )
+        }
 
+        switch longPostStrategy {
+        case .autoSplitThread:
+            return try await publishBYOKTweets(
+                tweetTexts: segments,
+                mediaIDs: mediaIDs,
+                clientID: clientID,
+                initialToken: currentToken,
+                detail: Self.threadDetail(segmentCount: segments.count, isFallback: false)
+            )
+        case .singlePostOnly:
+            return try await publishBYOKTweets(
+                tweetTexts: [payload.text],
+                mediaIDs: mediaIDs,
+                clientID: clientID,
+                initialToken: currentToken,
+                detail: Self.singleLongPostDetail
+            )
+        case .singlePostWithThreadFallback:
+            let singleRequest = try buildTweetCreateRequest(
+                text: payload.text,
+                mediaIDs: mediaIDs,
+                replyToTweetID: nil
+            )
+            let (response, secrets, updatedToken) = try await performAuthorizedRequestWithToken(
+                singleRequest,
+                initialToken: currentToken,
+                clientID: clientID
+            )
+            currentToken = updatedToken
+
+            if (200...299).contains(response.statusCode) {
+                let tweetID = try extractBYOKTweetID(from: response, secretsToRedact: secrets)
+                return buildBYOKReceipt(rootTweetID: tweetID, detail: Self.singleLongPostDetail)
+            }
+
+            if Self.isLongPostLimitHTTPResponse(response, secretsToRedact: secrets) {
+                return try await publishBYOKTweets(
+                    tweetTexts: segments,
+                    mediaIDs: mediaIDs,
+                    clientID: clientID,
+                    initialToken: currentToken,
+                    detail: Self.threadDetail(segmentCount: segments.count, isFallback: true)
+                )
+            }
+
+            try validateAPIResponse(response, secretsToRedact: secrets)
+            return buildBYOKReceipt(rootTweetID: "", detail: Self.singleLongPostDetail)
+        }
+    }
+
+    private func publishBYOKTweets(
+        tweetTexts: [String],
+        mediaIDs: [String],
+        clientID: String,
+        initialToken: String,
+        detail: String?
+    ) async throws -> PublishReceipt {
+        var currentToken = initialToken
         var rootTweetID: String?
         var previousTweetID: String?
 
@@ -1080,24 +1165,16 @@ public struct XAdapter: DestinationAdapter, Sendable {
                 )
             }
 
-            guard let decoded = try? JSONDecoder().decode(TweetCreateResponse.self, from: response.body),
-                  let tweetID = decoded.data?.id.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !tweetID.isEmpty
-            else {
-                let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: secrets)
-                let baseError = AdapterError.serverError(
-                    statusCode: response.statusCode,
-                    bodySnippet: snippet.isEmpty ? "X 发帖响应缺少 data.id 字段。" : snippet
+            let tweetID: String
+            do {
+                tweetID = try extractBYOKTweetID(from: response, secretsToRedact: secrets)
+            } catch let baseError as AdapterError where index > 0 {
+                throw Self.annotateThreadStepFailure(
+                    baseError,
+                    failedStep: index + 1,
+                    totalSteps: tweetTexts.count,
+                    secretsToRedact: secrets
                 )
-                if index > 0 {
-                    throw Self.annotateThreadStepFailure(
-                        baseError,
-                        failedStep: index + 1,
-                        totalSteps: tweetTexts.count,
-                        secretsToRedact: secrets
-                    )
-                }
-                throw baseError
             }
 
             if rootTweetID == nil {
@@ -1106,10 +1183,26 @@ public struct XAdapter: DestinationAdapter, Sendable {
             previousTweetID = tweetID
         }
 
-        let resolvedRootID = rootTweetID ?? ""
-        let encodedID = resolvedRootID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? resolvedRootID
+        return buildBYOKReceipt(rootTweetID: rootTweetID ?? "", detail: detail)
+    }
+
+    private func extractBYOKTweetID(from response: HTTPResponseData, secretsToRedact: [String]) throws -> String {
+        guard let decoded = try? JSONDecoder().decode(TweetCreateResponse.self, from: response.body),
+              let tweetID = decoded.data?.id.trimmingCharacters(in: .whitespacesAndNewlines),
+              !tweetID.isEmpty
+        else {
+            let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: secretsToRedact)
+            throw AdapterError.serverError(
+                statusCode: response.statusCode,
+                bodySnippet: snippet.isEmpty ? "X 发帖响应缺少 data.id 字段。" : snippet
+            )
+        }
+        return tweetID
+    }
+
+    private func buildBYOKReceipt(rootTweetID: String, detail: String?) -> PublishReceipt {
+        let encodedID = rootTweetID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? rootTweetID
         let remoteURL = URL(string: "https://x.com/i/web/status/\(encodedID)")
-        let detail = tweetTexts.count > 1 ? "已自动拆分为 \(tweetTexts.count) 条 Thread 发布" : nil
         return PublishReceipt(
             destinationID: id,
             status: .published(remoteURL: remoteURL),
@@ -1445,7 +1538,8 @@ public struct XAdapter: DestinationAdapter, Sendable {
         payload: CapturePayload,
         socialSetID: String,
         publishMode: XDestinationSettings.TypefullyPublishMode,
-        apiKey: String
+        apiKey: String,
+        longPostStrategy: XDestinationSettings.LongPostStrategy
     ) async throws -> PublishReceipt {
         var mediaIDs: [String] = []
         if !payload.images.isEmpty {
@@ -1461,6 +1555,91 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
         }
 
+        let segments = Self.threadSegments(for: payload.text)
+        guard segments.count > 1 else {
+            let singleText = segments.isEmpty ? [payload.text] : segments
+            let response = try await sendTypefullyDraftRequest(
+                postTexts: singleText,
+                mediaIDs: mediaIDs,
+                socialSetID: socialSetID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            try Self.validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+            return try parseTypefullyDraftReceipt(from: response, apiKey: apiKey, detail: nil)
+        }
+
+        switch longPostStrategy {
+        case .autoSplitThread:
+            let response = try await sendTypefullyDraftRequest(
+                postTexts: segments,
+                mediaIDs: mediaIDs,
+                socialSetID: socialSetID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            try Self.validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+            return try parseTypefullyDraftReceipt(
+                from: response,
+                apiKey: apiKey,
+                detail: Self.threadDetail(segmentCount: segments.count, isFallback: false)
+            )
+        case .singlePostOnly:
+            let response = try await sendTypefullyDraftRequest(
+                postTexts: [payload.text],
+                mediaIDs: mediaIDs,
+                socialSetID: socialSetID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            try Self.validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+            return try parseTypefullyDraftReceipt(
+                from: response,
+                apiKey: apiKey,
+                detail: Self.singleLongPostDetail
+            )
+        case .singlePostWithThreadFallback:
+            let singleResponse = try await sendTypefullyDraftRequest(
+                postTexts: [payload.text],
+                mediaIDs: mediaIDs,
+                socialSetID: socialSetID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            if (200...299).contains(singleResponse.statusCode) {
+                return try parseTypefullyDraftReceipt(
+                    from: singleResponse,
+                    apiKey: apiKey,
+                    detail: Self.singleLongPostDetail
+                )
+            }
+            if Self.isLongPostLimitHTTPResponse(singleResponse, secretsToRedact: [apiKey]) {
+                let fallbackResponse = try await sendTypefullyDraftRequest(
+                    postTexts: segments,
+                    mediaIDs: mediaIDs,
+                    socialSetID: socialSetID,
+                    publishMode: publishMode,
+                    apiKey: apiKey
+                )
+                try Self.validateBearerAPIResponse(fallbackResponse, providerName: "Typefully", secretsToRedact: [apiKey])
+                return try parseTypefullyDraftReceipt(
+                    from: fallbackResponse,
+                    apiKey: apiKey,
+                    detail: Self.threadDetail(segmentCount: segments.count, isFallback: true)
+                )
+            }
+            try Self.validateBearerAPIResponse(singleResponse, providerName: "Typefully", secretsToRedact: [apiKey])
+            return try parseTypefullyDraftReceipt(from: singleResponse, apiKey: apiKey, detail: Self.singleLongPostDetail)
+        }
+    }
+
+    private func sendTypefullyDraftRequest(
+        postTexts: [String],
+        mediaIDs: [String],
+        socialSetID: String,
+        publishMode: XDestinationSettings.TypefullyPublishMode,
+        apiKey: String
+    ) async throws -> HTTPResponseData {
         let draftURL = try typefullySocialSetURL(socialSetID: socialSetID, trailingPathComponents: ["drafts"])
         var request = URLRequest(url: draftURL)
         request.httpMethod = "POST"
@@ -1477,8 +1656,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
             nil
         }
 
-        let segments = Self.threadSegments(for: payload.text)
-        let postTexts = segments.isEmpty ? [payload.text] : segments
         let posts = postTexts.enumerated().map { index, postText in
             TypefullyDraftCreateRequest.Platforms.XPlatform.Post(
                 text: postText,
@@ -1502,9 +1679,14 @@ public struct XAdapter: DestinationAdapter, Sendable {
             throw AdapterError.encodingError(reason: "Typefully 发帖请求 JSON 编码失败：\(error.localizedDescription)")
         }
 
-        let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
-        try Self.validateBearerAPIResponse(response, providerName: "Typefully", secretsToRedact: [apiKey])
+        return try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
+    }
 
+    private func parseTypefullyDraftReceipt(
+        from response: HTTPResponseData,
+        apiKey: String,
+        detail: String?
+    ) throws -> PublishReceipt {
         guard let decoded = try? JSONDecoder().decode(TypefullyDraftCreateResponse.self, from: response.body),
               decoded.id != nil || decoded.xPublishedURL != nil || decoded.shareURL != nil || decoded.privateURL != nil
         else {
@@ -1526,7 +1708,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
             .first
 
-        let detail = postTexts.count > 1 ? "已自动拆分为 \(postTexts.count) 条 Thread 发布" : nil
         return PublishReceipt(
             destinationID: id,
             status: .published(remoteURL: remoteURL),
@@ -1846,7 +2027,8 @@ public struct XAdapter: DestinationAdapter, Sendable {
         payload: CapturePayload,
         channelID: String,
         publishMode: XDestinationSettings.BufferPublishMode,
-        apiKey: String
+        apiKey: String,
+        longPostStrategy: XDestinationSettings.LongPostStrategy
     ) async throws -> PublishReceipt {
         var assetInputs: [[String: [String: String]]] = []
         var warningMessage: String?
@@ -1883,6 +2065,103 @@ public struct XAdapter: DestinationAdapter, Sendable {
             }
         }
 
+        let segments = Self.threadSegments(for: payload.text)
+        guard segments.count > 1 else {
+            let response = try await sendBufferCreatePostRequest(
+                fullText: payload.text,
+                threadSegments: nil,
+                assetInputs: assetInputs,
+                channelID: channelID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            return try handleBufferCreatePostResponse(
+                response,
+                apiKey: apiKey,
+                allowLongPostFallback: false,
+                warningMessage: warningMessage,
+                detail: nil
+            )!
+        }
+
+        switch longPostStrategy {
+        case .autoSplitThread:
+            let response = try await sendBufferCreatePostRequest(
+                fullText: payload.text,
+                threadSegments: segments,
+                assetInputs: assetInputs,
+                channelID: channelID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            return try handleBufferCreatePostResponse(
+                response,
+                apiKey: apiKey,
+                allowLongPostFallback: false,
+                warningMessage: warningMessage,
+                detail: Self.threadDetail(segmentCount: segments.count, isFallback: false)
+            )!
+        case .singlePostOnly:
+            let response = try await sendBufferCreatePostRequest(
+                fullText: payload.text,
+                threadSegments: nil,
+                assetInputs: assetInputs,
+                channelID: channelID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            return try handleBufferCreatePostResponse(
+                response,
+                apiKey: apiKey,
+                allowLongPostFallback: false,
+                warningMessage: warningMessage,
+                detail: Self.singleLongPostDetail
+            )!
+        case .singlePostWithThreadFallback:
+            let singleResponse = try await sendBufferCreatePostRequest(
+                fullText: payload.text,
+                threadSegments: nil,
+                assetInputs: assetInputs,
+                channelID: channelID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            if let receipt = try handleBufferCreatePostResponse(
+                singleResponse,
+                apiKey: apiKey,
+                allowLongPostFallback: true,
+                warningMessage: warningMessage,
+                detail: Self.singleLongPostDetail
+            ) {
+                return receipt
+            }
+
+            let fallbackResponse = try await sendBufferCreatePostRequest(
+                fullText: payload.text,
+                threadSegments: segments,
+                assetInputs: assetInputs,
+                channelID: channelID,
+                publishMode: publishMode,
+                apiKey: apiKey
+            )
+            return try handleBufferCreatePostResponse(
+                fallbackResponse,
+                apiKey: apiKey,
+                allowLongPostFallback: false,
+                warningMessage: warningMessage,
+                detail: Self.threadDetail(segmentCount: segments.count, isFallback: true)
+            )!
+        }
+    }
+
+    private func sendBufferCreatePostRequest(
+        fullText: String,
+        threadSegments: [String]?,
+        assetInputs: [[String: [String: String]]],
+        channelID: String,
+        publishMode: XDestinationSettings.BufferPublishMode,
+        apiKey: String
+    ) async throws -> HTTPResponseData {
         let mutation = """
         mutation QuickRouteCreatePost($input: CreatePostInput!) {
           createPost(input: $input) {
@@ -1900,16 +2179,13 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
         """
 
-        let segments = Self.threadSegments(for: payload.text)
-        let isThread = segments.count > 1
-
         var input: [String: Any] = [
             "channelId": channelID,
             "schedulingType": "automatic",
             "mode": publishMode.rawValue
         ]
-        if isThread {
-            let threadItems: [[String: Any]] = segments.enumerated().map { index, segmentText in
+        if let threadSegments, threadSegments.count > 1 {
+            let threadItems: [[String: Any]] = threadSegments.enumerated().map { index, segmentText in
                 var item: [String: Any] = ["text": segmentText]
                 if index == 0, !assetInputs.isEmpty {
                     item["assets"] = assetInputs
@@ -1917,27 +2193,42 @@ public struct XAdapter: DestinationAdapter, Sendable {
                 return item
             }
             // Buffer GraphQL API requires top-level `text` to match the first item in `metadata.twitter.thread`.
-            input["text"] = segments[0]
+            input["text"] = threadSegments[0]
             input["metadata"] = [
                 "twitter": [
                     "thread": threadItems
                 ]
             ]
         } else {
-            if !(payload.text.isEmpty && !assetInputs.isEmpty) {
-                input["text"] = payload.text
+            if !(fullText.isEmpty && !assetInputs.isEmpty) {
+                input["text"] = fullText
             }
             if !assetInputs.isEmpty {
                 input["assets"] = assetInputs
             }
         }
 
-        let response = try await Self.sendBufferGraphQL(
+        return try await Self.sendBufferGraphQLRaw(
             query: mutation,
             variables: ["input": input],
             apiKey: apiKey,
             via: httpTransport
         )
+    }
+
+    private func handleBufferCreatePostResponse(
+        _ response: HTTPResponseData,
+        apiKey: String,
+        allowLongPostFallback: Bool,
+        warningMessage: String?,
+        detail: String?
+    ) throws -> PublishReceipt? {
+        if !(200...299).contains(response.statusCode) {
+            if allowLongPostFallback && Self.isLongPostLimitHTTPResponse(response, secretsToRedact: [apiKey]) {
+                return nil
+            }
+            try Self.validateBearerAPIResponse(response, providerName: "Buffer", secretsToRedact: [apiKey])
+        }
 
         guard let decoded = try? JSONDecoder().decode(BufferCreatePostResponse.self, from: response.body) else {
             let snippet = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: [apiKey])
@@ -1948,6 +2239,14 @@ public struct XAdapter: DestinationAdapter, Sendable {
         }
 
         if let errors = decoded.errors, !errors.isEmpty {
+            if allowLongPostFallback && !Self.isBufferAuthGraphQLError(errors) {
+                let combinedErrors = errors
+                    .compactMap { $0.message?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .joined(separator: "; ")
+                if Self.isLongPostLimitMessage(combinedErrors) {
+                    return nil
+                }
+            }
             throw Self.mapBufferGraphQLErrors(errors, statusCode: response.statusCode, apiKey: apiKey)
         }
 
@@ -1961,6 +2260,9 @@ public struct XAdapter: DestinationAdapter, Sendable {
 
         if createPost.typename == "MutationError" || (createPost.post == nil && createPost.message != nil) {
             let rawMsg = createPost.message?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if allowLongPostFallback && Self.isLongPostLimitMessage(rawMsg) {
+                return nil
+            }
             let sanitized = XHTTPHelpers.sanitize(
                 rawMsg.isEmpty ? "Buffer 创建帖子失败。" : rawMsg,
                 secretsToRedact: [apiKey]
@@ -1978,7 +2280,6 @@ public struct XAdapter: DestinationAdapter, Sendable {
             )
         }
 
-        let detail = isThread ? "已自动拆分为 \(segments.count) 条 Thread 发布" : nil
         let status: PublishStatus = warningMessage.map { .warning(message: $0) } ?? .published(remoteURL: nil)
         return PublishReceipt(
             destinationID: id,
@@ -1986,6 +2287,94 @@ public struct XAdapter: DestinationAdapter, Sendable {
             finishedAt: dateProvider.now,
             detail: detail
         )
+    }
+
+    private static let singleLongPostDetail = "已以单条长文发布"
+
+    private static func threadDetail(segmentCount: Int, isFallback: Bool) -> String {
+        if isFallback {
+            return "单条长文超出账号限制，已自动降级拆分为 \(segmentCount) 条 Thread 发布"
+        }
+        return "已自动拆分为 \(segmentCount) 条 Thread 发布"
+    }
+
+    private static func isLongPostLimitHTTPResponse(
+        _ response: HTTPResponseData,
+        secretsToRedact: [String]
+    ) -> Bool {
+        guard response.statusCode == 400 || response.statusCode == 403 || response.statusCode == 422 else {
+            return false
+        }
+        let detail = XHTTPHelpers.extractErrorDetail(from: response.body, secretsToRedact: secretsToRedact)
+        let raw = XHTTPHelpers.sanitizeRawBody(response.body, secretsToRedact: secretsToRedact)
+        return isLongPostLimitMessage("\(detail)\n\(raw)")
+    }
+
+    private static func isLongPostLimitMessage(_ rawText: String) -> Bool {
+        let lower = rawText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else {
+            return false
+        }
+        if lower.contains("duplicate content") || lower.contains("invalid api key") {
+            return false
+        }
+
+        let has280Limit = lower.contains("280") && (
+            lower.contains("char")
+                || lower.contains("limit")
+                || lower.contains("exceed")
+                || lower.contains("long")
+                || lower.contains("max")
+                || lower.contains("length")
+                || lower.contains("字符")
+                || lower.contains("字数")
+        )
+        if has280Limit {
+            return true
+        }
+
+        let explicitPhrases = [
+            "too long",
+            "character limit",
+            "characters limit",
+            "char limit",
+            "text length",
+            "tweet length",
+            "post length",
+            "max length",
+            "maximum length",
+            "exceeds the limit",
+            "exceeded the limit",
+            "exceeds maximum",
+            "exceeded maximum",
+            "must be at most",
+            "longer tweets",
+            "longer posts",
+            "超出字数",
+            "字数超限",
+            "长度超限",
+            "内容过长"
+        ]
+        if explicitPhrases.contains(where: { lower.contains($0) }) {
+            return true
+        }
+
+        let mentionsPremium = lower.contains("x premium") || lower.contains("twitter blue") || lower.contains("premium")
+        let mentionsLength = lower.contains("long") || lower.contains("char") || lower.contains("length") || lower.contains("limit")
+        return mentionsPremium && mentionsLength
+    }
+
+    private static func isBufferAuthGraphQLError(_ errors: [BufferGraphQLErrorItem]) -> Bool {
+        errors.contains { item in
+            let code = item.extensions?.code?.uppercased() ?? ""
+            if code == "UNAUTHENTICATED" || code == "UNAUTHORIZED" || code == "FORBIDDEN" {
+                return true
+            }
+            let lowerMsg = item.message?.lowercased() ?? ""
+            return lowerMsg.contains("unauthorized")
+                || lowerMsg.contains("unauthenticated")
+                || lowerMsg.contains("invalid token")
+        }
     }
 
     private static func threadSegments(for text: String) -> [String] {
@@ -2033,6 +2422,22 @@ public struct XAdapter: DestinationAdapter, Sendable {
         apiKey: String,
         via httpTransport: any HTTPTransport
     ) async throws -> HTTPResponseData {
+        let response = try await sendBufferGraphQLRaw(
+            query: query,
+            variables: variables,
+            apiKey: apiKey,
+            via: httpTransport
+        )
+        try validateBearerAPIResponse(response, providerName: "Buffer", secretsToRedact: [apiKey])
+        return response
+    }
+
+    private static func sendBufferGraphQLRaw(
+        query: String,
+        variables: [String: Any]?,
+        apiKey: String,
+        via httpTransport: any HTTPTransport
+    ) async throws -> HTTPResponseData {
         var request = URLRequest(url: Self.bufferGraphQLURL)
         request.httpMethod = "POST"
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -2049,9 +2454,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
             throw AdapterError.encodingError(reason: "Buffer GraphQL 请求 JSON 编码失败：\(error.localizedDescription)")
         }
 
-        let response = try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
-        try validateBearerAPIResponse(response, providerName: "Buffer", secretsToRedact: [apiKey])
-        return response
+        return try await XHTTPHelpers.send(request, via: httpTransport, secretsToRedact: [apiKey])
     }
 
     private static func mapBufferGraphQLErrors(
@@ -2067,16 +2470,7 @@ public struct XAdapter: DestinationAdapter, Sendable {
             secretsToRedact: [apiKey]
         )
 
-        let isAuthError = errors.contains { item in
-            let code = item.extensions?.code?.uppercased() ?? ""
-            if code == "UNAUTHENTICATED" || code == "UNAUTHORIZED" || code == "FORBIDDEN" {
-                return true
-            }
-            let lowerMsg = item.message?.lowercased() ?? ""
-            return lowerMsg.contains("unauthorized") || lowerMsg.contains("unauthenticated") || lowerMsg.contains("invalid token")
-        }
-
-        if isAuthError {
+        if isBufferAuthGraphQLError(errors) {
             return .unauthorized(message: combined)
         }
         return .serverError(statusCode: statusCode, bodySnippet: combined)

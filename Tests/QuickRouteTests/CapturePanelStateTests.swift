@@ -527,7 +527,7 @@ struct CapturePanelStateTests {
 
     // MARK: - TC-UI-14: X over-limit auto-thread counter state
 
-    @Test("TC-UI-14: Exposes autoThread guidance for API X modes and preserves over-limit warning for Web Intent")
+    @Test("TC-UI-14: Exposes long-post strategy guidance for API X modes and preserves over-limit warning for Web Intent")
     func xOverLimitAutoThreadCounterStates() async {
         let xBuffer = DestinationConfig(
             kind: .x,
@@ -535,19 +535,47 @@ struct CapturePanelStateTests {
             isEnabled: true,
             isPublicChannel: true,
             sortOrder: 0,
-            settings: .x(XDestinationSettings(mode: .bufferAPI, bufferChannelID: "ch_1"))
+            settings: .x(XDestinationSettings(mode: .bufferAPI, bufferChannelID: "ch_1", longPostStrategy: .autoSplitThread))
+        )
+        let xFallback = DestinationConfig(
+            kind: .x,
+            name: "X (Typefully Fallback)",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 1,
+            settings: .x(
+                XDestinationSettings(
+                    mode: .typefullyAPI,
+                    typefullySocialSetID: "set_1",
+                    longPostStrategy: .singlePostWithThreadFallback
+                )
+            )
+        )
+        let xPremiumOnly = DestinationConfig(
+            kind: .x,
+            name: "X (OAuth Premium)",
+            isEnabled: true,
+            isPublicChannel: true,
+            sortOrder: 2,
+            settings: .x(
+                XDestinationSettings(
+                    clientID: "cid",
+                    mode: .oauth2PKCE,
+                    longPostStrategy: .singlePostOnly
+                )
+            )
         )
         let xIntent = DestinationConfig(
             kind: .x,
             name: "X (Intent)",
             isEnabled: true,
             isPublicChannel: true,
-            sortOrder: 1,
+            sortOrder: 3,
             settings: .x(XDestinationSettings(mode: .webIntent))
         )
 
         let state = CapturePanelState(
-            destinations: [xBuffer, xIntent],
+            destinations: [xBuffer, xFallback, xPremiumOnly, xIntent],
             settings: AppSettings(rememberPrivateSelection: false, resetPublicSelectionOnOpen: false)
         )
 
@@ -557,20 +585,39 @@ struct CapturePanelStateTests {
         #expect(state.xThreadCounterState == .withinLimit)
         #expect(state.xThreadSegmentCount == 1)
 
-        // Over limit (>280) with Buffer only -> .autoThread(segmentCount >= 2)
+        // Over limit (>280) with Buffer autoSplitThread only -> .autoThread(segmentCount >= 2)
         state.text = String(repeating: "今天来聊聊多出口路由与自动分片设计。", count: 16)
         #expect(state.xTextCount.isOverLimit == true)
         let expectedCount = state.xThreadSegments.count
         #expect(expectedCount >= 2)
         #expect(state.xThreadCounterState == .autoThread(segmentCount: expectedCount))
 
-        // Mixed Buffer + Web Intent -> .mixedOverLimit
+        // Mixed Buffer autoSplitThread + Web Intent -> .mixedOverLimit
         state.toggleDestination(id: xIntent.id)
         #expect(state.xThreadCounterState == .mixedOverLimit(segmentCount: expectedCount))
 
         // Web Intent only -> .unsupportedOverLimit
         state.toggleDestination(id: xBuffer.id)
         #expect(state.xThreadCounterState == .unsupportedOverLimit)
+
+        // singlePostWithThreadFallback only -> .singlePostWithFallback
+        state.toggleDestination(id: xIntent.id)
+        state.toggleDestination(id: xFallback.id)
+        #expect(state.xThreadCounterState == .singlePostWithFallback(segmentCount: expectedCount))
+
+        // singlePostWithThreadFallback + Web Intent -> .mixedStrategiesOverLimit(includesWebIntent: true)
+        state.toggleDestination(id: xIntent.id)
+        #expect(state.xThreadCounterState == .mixedStrategiesOverLimit(segmentCount: expectedCount, includesWebIntent: true))
+
+        // singlePostOnly only -> .singlePostOnly
+        state.toggleDestination(id: xIntent.id)
+        state.toggleDestination(id: xFallback.id)
+        state.toggleDestination(id: xPremiumOnly.id)
+        #expect(state.xThreadCounterState == .singlePostOnly)
+
+        // singlePostOnly + autoSplitThread -> .mixedStrategiesOverLimit(includesWebIntent: false)
+        state.toggleDestination(id: xBuffer.id)
+        #expect(state.xThreadCounterState == .mixedStrategiesOverLimit(segmentCount: expectedCount, includesWebIntent: false))
 
         // Receipt detail from thread publish propagates cleanly to summary
         state.beginSubmitting()

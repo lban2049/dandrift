@@ -53,7 +53,7 @@
 | --- | --- | --- | --- |
 | **Local Markdown** | Native file I/O (Daily Note append or per-capture `.md`) | Copies images to attachments folder with Markdown or Obsidian `![[]]` links | Optional YAML frontmatter and `#tag` summary |
 | **flomo** | Official Webhook (`POST JSON`) | Auto-uploads via global Cloudflare R2 host and appends Markdown image links (graceful text fallback with warning if unconfigured) | Webhook URL stored in macOS Keychain |
-| **X** | **Typefully API v2** / **Buffer GraphQL** / **OAuth 2.0 PKCE (BYOK)** / **Web Intent fallback** | Direct multi-image upload for OAuth & Typefully; R2 asset URLs for Buffer | All three API modes auto-split posts over `280` weighted chars into semantic Threads |
+| **X** | **Typefully API v2** / **Buffer GraphQL** / **OAuth 2.0 PKCE (BYOK)** / **Web Intent fallback** | Direct multi-image upload for OAuth & Typefully; R2 asset URLs for Buffer | All three API modes support configurable over-`280` long-post strategies (auto-split semantic Threads, single-post first with automatic Thread fallback, or X Premium single post) |
 | **Jike (即刻)** | **QR Web Session Direct** (default) + **Clipboard Handoff fallback** | Direct multi-image upload via Qiniu token flow; clipboard handoff copies text/first image | Isolated non-persistent `WKWebView` QR login, `401` auto-refresh, and inline topic picker |
 | **Custom HTTP / Webhook** | Configurable template requests (multi-instance) | Optional two-step multipart upload or automatic reuse of global Cloudflare R2 host | Connect personal blogs, Memos, Blinko, Discord, etc. |
 

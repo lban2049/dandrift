@@ -31,7 +31,8 @@ struct XAdapterTests {
         typefullyAPIKeyKeychainKey: String = XDestinationSettings.defaultTypefullyAPIKeyKeychainKey,
         bufferChannelID: String = XAdapterTests.sampleBufferChannelID,
         bufferPublishMode: XDestinationSettings.BufferPublishMode = .shareNow,
-        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey
+        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey,
+        longPostStrategy: XDestinationSettings.LongPostStrategy = .autoSplitThread
     ) -> DestinationConfig {
         DestinationConfig(
             id: id,
@@ -50,7 +51,8 @@ struct XAdapterTests {
                     typefullyAPIKeyKeychainKey: typefullyAPIKeyKeychainKey,
                     bufferChannelID: bufferChannelID,
                     bufferPublishMode: bufferPublishMode,
-                    bufferAPIKeyKeychainKey: bufferAPIKeyKeychainKey
+                    bufferAPIKeyKeychainKey: bufferAPIKeyKeychainKey,
+                    longPostStrategy: longPostStrategy
                 )
             )
         )
@@ -71,6 +73,7 @@ struct XAdapterTests {
         bufferPublishMode: XDestinationSettings.BufferPublishMode = .shareNow,
         bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey,
         bufferAPIKey: String? = XAdapterTests.sampleBufferAPIKey,
+        longPostStrategy: XDestinationSettings.LongPostStrategy = .autoSplitThread,
         transport: MockHTTPTransport = MockHTTPTransport(),
         clipboard: MockClipboardService = MockClipboardService(),
         workspace: MockWorkspaceOpener = MockWorkspaceOpener(),
@@ -96,7 +99,8 @@ struct XAdapterTests {
             typefullyAPIKeyKeychainKey: typefullyAPIKeyKeychainKey,
             bufferChannelID: bufferChannelID,
             bufferPublishMode: bufferPublishMode,
-            bufferAPIKeyKeychainKey: bufferAPIKeyKeychainKey
+            bufferAPIKeyKeychainKey: bufferAPIKeyKeychainKey,
+            longPostStrategy: longPostStrategy
         )
         let keychain = InMemoryKeychainStore()
         if let accessToken {
@@ -1876,6 +1880,269 @@ struct XAdapterTests {
             #expect(!snippet.contains(Self.sampleAccessToken))
             #expect(snippet.contains("1"))
         }
+    }
+
+    // MARK: - TC-X-19: X Premium 单条长文与超限自动降级拆 Thread
+
+    @Test("TC-X-19: Supports single-post long text for X Premium across BYOK, Typefully, and Buffer, and falls back to Thread on explicit limit error")
+    func singlePostLongTextAndFallbackAcrossAPIModes() async throws {
+        let longText = Array(1...8).map { idx in
+            "第\(idx)段：对于已开通 X Premium 会员的账号，可以直接发送超过 280 字的完整单条长文，同时在普通账号受限时可平滑降级为 Thread。"
+        }.joined(separator: "\n\n")
+        let expectedSegments = XThreadSplitter.split(longText)
+        #expect(XTextCounter.count(longText).isOverLimit == true)
+        #expect(expectedSegments.count >= 2)
+
+        let tempDir = try TestTempDirectory(prefix: "x-long-post")
+        defer { tempDir.cleanup() }
+        let img = try createTempImage(in: tempDir, name: "essay.png", bytes: [0x89, 0x50, 0x4E, 0x47])
+
+        // 1. BYOK .singlePostOnly succeeds in 1 tweet request with full text
+        let byokPremiumEnv = try makeAdapter(mode: .oauth2PKCE, longPostStrategy: .singlePostOnly)
+        byokPremiumEnv.transport.enqueue(statusCode: 200, bodyString: #"{"data":{"id":"med-premium-1"}}"#)
+        byokPremiumEnv.transport.enqueue(statusCode: 201, bodyString: #"{"data":{"id":"tweet-long-1"}}"#)
+
+        let byokPremiumReceipt = try await byokPremiumEnv.adapter.send(
+            payload: CapturePayload(text: longText, images: [img])
+        )
+        #expect(byokPremiumReceipt.status == .published(remoteURL: URL(string: "https://x.com/i/web/status/tweet-long-1")))
+        #expect(byokPremiumReceipt.detail == "已以单条长文发布")
+        #expect(byokPremiumEnv.transport.recordedRequests.count == 2)
+        let byokLongJSON = try decodeJSONObject(from: byokPremiumEnv.transport.recordedRequests[1])
+        #expect(byokLongJSON["text"] as? String == longText)
+        #expect((byokLongJSON["media"] as? [String: Any])?["media_ids"] as? [String] == ["med-premium-1"])
+
+        // 2. BYOK .singlePostWithThreadFallback: 403 length-limit triggers Thread fallback WITHOUT re-uploading media
+        let byokFallbackEnv = try makeAdapter(mode: .oauth2PKCE, longPostStrategy: .singlePostWithThreadFallback)
+        byokFallbackEnv.transport.enqueue(statusCode: 200, bodyString: #"{"data":{"id":"med-fb-1"}}"#)
+        byokFallbackEnv.transport.enqueue(
+            statusCode: 403,
+            bodyString: #"{"title":"Forbidden","detail":"Your account is not permitted to post tweets longer than 280 characters. Upgrade to X Premium."}"#
+        )
+        for idx in 0..<expectedSegments.count {
+            byokFallbackEnv.transport.enqueue(statusCode: 201, bodyString: #"{"data":{"id":"fb-tweet-\#(idx + 1)"}}"#)
+        }
+
+        let byokFallbackReceipt = try await byokFallbackEnv.adapter.send(
+            payload: CapturePayload(text: longText, images: [img])
+        )
+        #expect(byokFallbackReceipt.status == .published(remoteURL: URL(string: "https://x.com/i/web/status/fb-tweet-1")))
+        #expect(byokFallbackReceipt.detail == "单条长文超出账号限制，已自动降级拆分为 \(expectedSegments.count) 条 Thread 发布")
+        // 1 media upload + 1 rejected single tweet + N thread tweets
+        #expect(byokFallbackEnv.transport.recordedRequests.count == 2 + expectedSegments.count)
+        let fallbackThreadReqs = Array(byokFallbackEnv.transport.recordedRequests.dropFirst(2))
+        for (idx, req) in fallbackThreadReqs.enumerated() {
+            let json = try decodeJSONObject(from: req)
+            #expect(json["text"] as? String == expectedSegments[idx])
+            if idx == 0 {
+                #expect((json["media"] as? [String: Any])?["media_ids"] as? [String] == ["med-fb-1"])
+            } else {
+                #expect((json["reply"] as? [String: Any])?["in_reply_to_tweet_id"] as? String == "fb-tweet-\(idx)")
+            }
+        }
+
+        // 3. BYOK .singlePostOnly does NOT fall back when 403 length-limit occurs
+        let byokStrictFailEnv = try makeAdapter(mode: .oauth2PKCE, longPostStrategy: .singlePostOnly)
+        byokStrictFailEnv.transport.enqueue(
+            statusCode: 403,
+            bodyString: #"{"detail":"Tweets longer than 280 characters require X Premium."}"#
+        )
+        do {
+            _ = try await byokStrictFailEnv.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected serverError when singlePostOnly rejects >280 text")
+        } catch let error as AdapterError {
+            guard case let .serverError(statusCode, _) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(statusCode == 403)
+        }
+        #expect(byokStrictFailEnv.transport.recordedRequests.count == 1)
+
+        // 4. Typefully .singlePostWithThreadFallback succeeds as 1 post, or falls back on 400/422 length error
+        let typPremiumEnv = try makeAdapter(mode: .typefullyAPI, longPostStrategy: .singlePostWithThreadFallback)
+        typPremiumEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"id":"typ-long-1","x_published_url":"https://x.com/dandrift/status/777"}"#
+        )
+        let typPremiumReceipt = try await typPremiumEnv.adapter.send(payload: CapturePayload(text: longText))
+        #expect(typPremiumReceipt.detail == "已以单条长文发布")
+        let typSingleJSON = try decodeJSONObject(from: try #require(typPremiumEnv.transport.recordedRequests.first))
+        let typSinglePosts = try #require(((typSingleJSON["platforms"] as? [String: Any])?["x"] as? [String: Any])?["posts"] as? [[String: Any]])
+        #expect(typSinglePosts.count == 1)
+        #expect(typSinglePosts[0]["text"] as? String == longText)
+
+        let typFallbackEnv = try makeAdapter(mode: .typefullyAPI, longPostStrategy: .singlePostWithThreadFallback)
+        typFallbackEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"media_id":"typ-med-fb","upload_url":"https://uploads.example.com/s3/fb"}"#
+        )
+        typFallbackEnv.transport.enqueue(statusCode: 200, bodyString: "")
+        typFallbackEnv.transport.enqueue(
+            statusCode: 422,
+            bodyString: #"{"detail":"Post text exceeds 280 character limit for this X account."}"#
+        )
+        typFallbackEnv.transport.enqueue(
+            statusCode: 201,
+            bodyString: #"{"id":"typ-fb-draft","x_published_url":"https://x.com/dandrift/status/778"}"#
+        )
+        let typFallbackReceipt = try await typFallbackEnv.adapter.send(
+            payload: CapturePayload(text: longText, images: [img])
+        )
+        #expect(typFallbackReceipt.detail == "单条长文超出账号限制，已自动降级拆分为 \(expectedSegments.count) 条 Thread 发布")
+        // 2 media steps + 1 rejected single draft + 1 fallback thread draft
+        #expect(typFallbackEnv.transport.recordedRequests.count == 4)
+        let typFallbackJSON = try decodeJSONObject(from: try #require(typFallbackEnv.transport.recordedRequests.last))
+        let typFallbackPosts = try #require(((typFallbackJSON["platforms"] as? [String: Any])?["x"] as? [String: Any])?["posts"] as? [[String: Any]])
+        #expect(typFallbackPosts.count == expectedSegments.count)
+        #expect(typFallbackPosts[0]["media_ids"] as? [String] == ["typ-med-fb"])
+
+        // 5. Buffer .singlePostWithThreadFallback succeeds as 1 post, or falls back on GraphQL MutationError (preserving .warning without MediaHosting)
+        let bufPremiumEnv = try makeAdapter(mode: .bufferAPI, longPostStrategy: .singlePostOnly)
+        bufPremiumEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-long-1","status":"sent"}}}}"#
+        )
+        let bufPremiumReceipt = try await bufPremiumEnv.adapter.send(payload: CapturePayload(text: longText))
+        #expect(bufPremiumReceipt.detail == "已以单条长文发布")
+        let bufSingleBody = try decodeJSONObject(from: try #require(bufPremiumEnv.transport.recordedRequests.first))
+        let bufSingleInput = try #require((bufSingleBody["variables"] as? [String: Any])?["input"] as? [String: Any])
+        #expect(bufSingleInput["text"] as? String == longText)
+        #expect(bufSingleInput["metadata"] == nil)
+
+        let bufFallbackEnv = try makeAdapter(
+            mode: .bufferAPI,
+            longPostStrategy: .singlePostWithThreadFallback,
+            mediaHost: MockMediaHost(isConfigured: false)
+        )
+        bufFallbackEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"MutationError","message":"Post text exceeds the 280 character limit for X."}}}"#
+        )
+        bufFallbackEnv.transport.enqueue(
+            statusCode: 200,
+            bodyString: #"{"data":{"createPost":{"__typename":"PostActionSuccess","post":{"id":"buf-fb-1","status":"sent"}}}}"#
+        )
+        let bufFallbackReceipt = try await bufFallbackEnv.adapter.send(
+            payload: CapturePayload(text: longText, images: [img])
+        )
+        guard case .warning = bufFallbackReceipt.status else {
+            Issue.record("Expected .warning when MediaHosting is unconfigured during Buffer fallback")
+            return
+        }
+        #expect(bufFallbackReceipt.detail == "单条长文超出账号限制，已自动降级拆分为 \(expectedSegments.count) 条 Thread 发布")
+        #expect(bufFallbackEnv.transport.recordedRequests.count == 2)
+        let bufFallbackBody = try decodeJSONObject(from: try #require(bufFallbackEnv.transport.recordedRequests.last))
+        let bufFallbackInput = try #require((bufFallbackBody["variables"] as? [String: Any])?["input"] as? [String: Any])
+        let bufFallbackThread = try #require(((bufFallbackInput["metadata"] as? [String: Any])?["twitter"] as? [String: Any])?["thread"] as? [[String: Any]])
+        #expect(bufFallbackThread.count == expectedSegments.count)
+    }
+
+    // MARK: - TC-X-20: 长文降级安全边界防误触
+
+    @Test("TC-X-20: Never falls back on 401, non-length 403, 429, 500, timeout, or unrelated business errors")
+    func singlePostFallbackSafetyBoundaries() async throws {
+        let longText = Array(1...8).map { idx in
+            "第\(idx)段：边界防护测试文本，确保任何鉴权、限流、服务端异常或网络超时绝不误触发拆条重发。"
+        }.joined(separator: "\n\n")
+        #expect(XTextCounter.count(longText).isOverLimit == true)
+
+        // 1. BYOK 401 -> refresh fails -> unauthorized (no fallback)
+        let byok401Env = try makeAdapter(mode: .oauth2PKCE, longPostStrategy: .singlePostWithThreadFallback)
+        byok401Env.transport.enqueue(statusCode: 401, bodyString: #"{"title":"Unauthorized"}"#)
+        byok401Env.transport.enqueue(statusCode: 401, bodyString: #"{"error":"invalid_grant"}"#)
+        do {
+            _ = try await byok401Env.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected unauthorized on 401")
+        } catch let error as AdapterError {
+            guard case .unauthorized = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+        }
+        // 1 tweet attempt + 1 refresh attempt (no thread retry)
+        #expect(byok401Env.transport.recordedRequests.count == 2)
+
+        // 2. BYOK 403 unrelated permission error -> serverError(403), NO fallback
+        let byok403Env = try makeAdapter(mode: .oauth2PKCE, longPostStrategy: .singlePostWithThreadFallback)
+        byok403Env.transport.enqueue(
+            statusCode: 403,
+            bodyString: #"{"title":"Forbidden","detail":"You are not allowed to create a Tweet with duplicate content."}"#
+        )
+        do {
+            _ = try await byok403Env.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected serverError on duplicate content 403")
+        } catch let error as AdapterError {
+            guard case let .serverError(statusCode, _) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(statusCode == 403)
+        }
+        #expect(byok403Env.transport.recordedRequests.count == 1)
+
+        // 3. Typefully 403 invalid API key -> unauthorized (redacted), NO fallback
+        let typ403Env = try makeAdapter(mode: .typefullyAPI, longPostStrategy: .singlePostWithThreadFallback)
+        typ403Env.transport.enqueue(
+            statusCode: 403,
+            bodyString: #"{"detail":"Invalid API key Bearer \#(Self.sampleTypefullyAPIKey)"}"#
+        )
+        do {
+            _ = try await typ403Env.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected unauthorized on Typefully 403")
+        } catch let error as AdapterError {
+            guard case let .unauthorized(message) = error else {
+                Issue.record("Expected unauthorized, got \(error)")
+                return
+            }
+            #expect(!message.contains(Self.sampleTypefullyAPIKey))
+        }
+        #expect(typ403Env.transport.recordedRequests.count == 1)
+
+        // 4. Buffer 429 rate limit -> rateLimited, NO fallback
+        let buf429Env = try makeAdapter(mode: .bufferAPI, longPostStrategy: .singlePostWithThreadFallback)
+        buf429Env.transport.enqueue(
+            statusCode: 429,
+            headers: ["Retry-After": "45"],
+            bodyString: #"{"message":"Too many requests"}"#
+        )
+        do {
+            _ = try await buf429Env.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected rateLimited on Buffer 429")
+        } catch let error as AdapterError {
+            guard case let .rateLimited(retryAfter, _) = error else {
+                Issue.record("Expected rateLimited, got \(error)")
+                return
+            }
+            #expect(retryAfter == 45)
+        }
+        #expect(buf429Env.transport.recordedRequests.count == 1)
+
+        // 5. BYOK 500 server error -> serverError(500), NO fallback
+        let byok500Env = try makeAdapter(mode: .oauth2PKCE, longPostStrategy: .singlePostWithThreadFallback)
+        byok500Env.transport.enqueue(statusCode: 500, bodyString: #"{"detail":"Upstream 280 internal error"}"#)
+        do {
+            _ = try await byok500Env.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected serverError(500)")
+        } catch let error as AdapterError {
+            guard case let .serverError(statusCode, _) = error else {
+                Issue.record("Expected serverError, got \(error)")
+                return
+            }
+            #expect(statusCode == 500)
+        }
+        #expect(byok500Env.transport.recordedRequests.count == 1)
+
+        // 6. Typefully network timeout -> networkTimeout, NO fallback
+        let typTimeoutEnv = try makeAdapter(mode: .typefullyAPI, longPostStrategy: .singlePostWithThreadFallback)
+        typTimeoutEnv.transport.enqueue(error: URLError(.timedOut))
+        do {
+            _ = try await typTimeoutEnv.adapter.send(payload: CapturePayload(text: longText))
+            Issue.record("Expected networkTimeout")
+        } catch let error as AdapterError {
+            #expect(error == .networkTimeout)
+        }
+        #expect(typTimeoutEnv.transport.recordedRequests.count == 1)
     }
 }
 

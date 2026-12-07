@@ -363,6 +363,7 @@ struct CapturePayloadTests {
         #expect(decodedLegacy.bufferChannelID == "")
         #expect(decodedLegacy.bufferPublishMode == .shareNow)
         #expect(decodedLegacy.bufferAPIKeyKeychainKey == XDestinationSettings.defaultBufferAPIKeyKeychainKey)
+        #expect(decodedLegacy.longPostStrategy == .autoSplitThread)
 
         // Minimal legacy JSON with only mode
         let minimalJSON = #"{"mode":"webIntent"}"#
@@ -373,6 +374,7 @@ struct CapturePayloadTests {
         #expect(decodedMinimal.mode == .webIntent)
         #expect(decodedMinimal.clientID == "")
         #expect(decodedMinimal.oauthRedirectURI == XDestinationSettings.defaultOAuthRedirectURI)
+        #expect(decodedMinimal.longPostStrategy == .autoSplitThread)
 
         // Round-trip new fields and verify no raw API key values appear in JSON
         let updated = XDestinationSettings(
@@ -384,11 +386,20 @@ struct CapturePayloadTests {
             typefullyAPIKeyKeychainKey: "quickroute.x.typefully.api_key",
             bufferChannelID: "buf-ch-01",
             bufferPublishMode: .shareNext,
-            bufferAPIKeyKeychainKey: "quickroute.x.buffer.api_key"
+            bufferAPIKeyKeychainKey: "quickroute.x.buffer.api_key",
+            longPostStrategy: .singlePostWithThreadFallback
         )
         let encoded = try JSONEncoder().encode(updated)
         let decodedUpdated = try JSONDecoder().decode(XDestinationSettings.self, from: encoded)
         #expect(decodedUpdated == updated)
+
+        let premiumOnly = XDestinationSettings(
+            mode: .oauth2PKCE,
+            longPostStrategy: .singlePostOnly
+        )
+        let encodedPremium = try JSONEncoder().encode(premiumOnly)
+        let decodedPremium = try JSONDecoder().decode(XDestinationSettings.self, from: encodedPremium)
+        #expect(decodedPremium == premiumOnly)
     }
 
     @Test("TC-CORE-07: JikeDestinationSettings, CapturePayload.jikeTopicID, and JikeTopicOption backward compatibility")

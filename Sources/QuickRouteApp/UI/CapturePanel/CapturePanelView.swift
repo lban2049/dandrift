@@ -653,7 +653,7 @@ struct CapturePanelView: View {
         let count = state.xTextCount
         let counterState = state.xThreadCounterState
 
-        return HStack(spacing: 6) {
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             HStack(spacing: 4) {
                 Text("X 字符权重:")
                     .foregroundStyle(.secondary)
@@ -661,34 +661,49 @@ struct CapturePanelView: View {
                     .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(xCounterValueColor(for: counterState))
             }
+            .fixedSize()
 
-            switch counterState {
-            case .withinLimit:
-                EmptyView()
-            case let .autoThread(segmentCount):
-                Text("· 将自动拆分为 \(segmentCount) 条 Thread")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-            case .unsupportedOverLimit:
-                Text("· 网页 Intent 模式不支持自动拆分 Thread")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color.red)
-            case let .mixedOverLimit(segmentCount):
-                Text("· API 模式将拆分为 \(segmentCount) 条 Thread（网页 Intent 仍为单条）")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color.orange)
+            if let suffix = xCounterSuffix(for: counterState) {
+                Text(suffix.text)
+                    .font(.system(size: 11.5, weight: suffix.isEmphasized ? .medium : .regular))
+                    .foregroundStyle(suffix.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.system(size: 12))
     }
 
+    private func xCounterSuffix(
+        for counterState: CapturePanelState.XThreadCounterState
+    ) -> (text: String, color: Color, isEmphasized: Bool)? {
+        switch counterState {
+        case .withinLimit:
+            return nil
+        case let .autoThread(segmentCount):
+            return ("· 将自动拆分为 \(segmentCount) 条 Thread", .accentColor, true)
+        case let .singlePostWithFallback(segmentCount):
+            return ("· 将优先单条长文发布（不支持时自动拆分为 \(segmentCount) 条 Thread）", .accentColor, true)
+        case .singlePostOnly:
+            return ("· 将以单条长文发布（需 X Premium）", .accentColor, true)
+        case .unsupportedOverLimit:
+            return ("· 网页 Intent 模式不支持自动拆分 Thread", .red, false)
+        case let .mixedOverLimit(segmentCount):
+            return ("· API 模式将拆分为 \(segmentCount) 条 Thread（网页 Intent 仍为单条）", .orange, false)
+        case let .mixedStrategiesOverLimit(segmentCount, includesWebIntent):
+            let text = includesWebIntent
+                ? "· 各 X 出口长文策略不同，将按各自配置发布（网页 Intent 仍为单条）"
+                : "· 各 X 出口长文策略不同（拆条时预计 \(segmentCount) 条 Thread）"
+            return (text, .orange, false)
+        }
+    }
+
     private func xCounterValueColor(for state: CapturePanelState.XThreadCounterState) -> Color {
         switch state {
-        case .withinLimit, .autoThread:
+        case .withinLimit, .autoThread, .singlePostWithFallback, .singlePostOnly:
             return .secondary
         case .unsupportedOverLimit:
             return .red
-        case .mixedOverLimit:
+        case .mixedOverLimit, .mixedStrategiesOverLimit:
             return .orange
         }
     }

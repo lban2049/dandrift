@@ -1333,13 +1333,41 @@ struct XDestinationEditor: View {
     private var modeDescription: String {
         switch settings.mode {
         case .webIntent:
-            return "无需 API Key，打开网页预填正文；带图时自动复制首图"
+            return "无需 API Key，打开网页预填正文；带图时自动复制首图（不支持自动拆分 Thread）"
         case .typefullyAPI:
-            return "通过 Typefully API v2 发推或加入队列（超 280 字自动拆分为 Thread，支持多图直传）"
+            return "通过 Typefully API v2 发推或加入队列，支持多图直传与可配置长文发布策略"
         case .bufferAPI:
-            return "通过 Buffer GraphQL API 发布或排期（超 280 字自动拆分为 Thread；需搭配图床直传图片，否则带图降级仅发文字）"
+            return "通过 Buffer GraphQL API 发布或排期；支持可配置长文策略，需搭配图床直传图片（否则带图降级仅发文字）"
         case .oauth2PKCE:
-            return "使用自己的 X App Client ID 授权直发（超 280 字自动拆分为 Thread，支持图文）"
+            return "使用自己的 X App Client ID 授权直发，支持图文与可配置长文发布策略"
+        }
+    }
+
+    private var longPostStrategyDescription: String {
+        switch settings.longPostStrategy {
+        case .autoSplitThread:
+            return "超出 280 加权字符时自动按语义拆分为多条 Thread（适配普通 X 账号）"
+        case .singlePostWithThreadFallback:
+            return "优先作为单条长文发布（适配 X Premium）；若账号不支持长文并返回超限错误，自动降级拆分为 Thread 重试"
+        case .singlePostOnly:
+            return "始终作为单条长文发布（需 X Premium）；超限报错时直接失败并进入重试队列，不自动拆条"
+        }
+    }
+
+    private var longPostStrategySection: some View {
+        SettingsSection("长文发布策略", systemImage: "text.alignleft") {
+            SettingsRow(
+                title: "超 280 字长文",
+                subtitle: longPostStrategyDescription
+            ) {
+                Picker("长文发布策略", selection: $settings.longPostStrategy) {
+                    Text("自动拆分为 Thread").tag(XDestinationSettings.LongPostStrategy.autoSplitThread)
+                    Text("单条优先（失败自动拆 Thread）").tag(XDestinationSettings.LongPostStrategy.singlePostWithThreadFallback)
+                    Text("仅发单条长文（X Premium）").tag(XDestinationSettings.LongPostStrategy.singlePostOnly)
+                }
+                .labelsHidden()
+                .frame(width: 230)
+            }
         }
     }
 
@@ -1369,6 +1397,10 @@ struct XDestinationEditor: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(14)
+                }
+
+                if settings.mode != .webIntent {
+                    longPostStrategySection
                 }
 
                 switch settings.mode {
@@ -1445,6 +1477,9 @@ struct XDestinationEditor: View {
             Task { await persistConfig() }
         }
         .onChange(of: settings.bufferPublishMode) { _, _ in
+            Task { await persistConfig() }
+        }
+        .onChange(of: settings.longPostStrategy) { _, _ in
             Task { await persistConfig() }
         }
         .onDisappear {

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- X 渠道支持**可配置超 280 加权字符长文发布策略**（`XDestinationSettings.longPostStrategy`，适配 X Premium 长推文与普通账号自动降级拆条，#148）：
+  - **配置模型与向后兼容（`QuickRouteCore`）**：`XDestinationSettings` 新增 `LongPostStrategy` 枚举（`.autoSplitThread` 默认自动拆 Thread、`.singlePostWithThreadFallback` 单条优先且遇明确超限错误自动降级拆 Thread、`.singlePostOnly` 仅发单条 X Premium 长文），旧版缺失该字段的 JSON 无损解码回退 `.autoSplitThread`；
+  - **全 API 模式适配与受控降级（`QuickRouteAdapters`）**：`XAdapter` 在 OAuth 2.0 PKCE、Typefully API v2 与 Buffer GraphQL API 三种模式下全面支持单条长文直发与超限降级拆条（复用已上传媒体不重复传图，回执 `detail` 清晰标注单条发布或降级拆条结果），并严格限定仅对 `400`/`403`/`422` 及 Buffer GraphQL 明确长度超限错误触发降级，绝不对 `401` 鉴权失败、`429` 限流、`5xx` 或网络超时误降级；
+  - **设置页与浮窗状态联动（`QuickRouteCore` / `QuickRouteApp`）**：`CapturePanelState.XThreadCounterState` 与 `CapturePanelView` 根据所选 X 出口的策略精准展示单条长文、单条优先降级或混合策略提示；`XDestinationEditor` 在非 `webIntent` 模式下新增「长文发布策略」选择卡片并更新模式说明文案；
+  - **文档与测试**：按 Doc-First & Test-First 规范同步更新 `docs/01`–`05`、`README.md`、`README.en.md`（更新 `US-07`、`TC-X-08`、`TC-UI-14`，新增 `TC-X-19`、`TC-X-20`），并在 `CapturePayloadTests`、`CapturePanelStateTests` 与 `XAdapterTests` 落地全量隔离测试。
 - 新增本地 AI Agent 的 **CLI（`dandrift`）与原生 MCP Server（`dandrift mcp`）双模式入口**（`US-13`）：
   - **`QuickRouteCore` 协议模型、策略引擎、Unix Socket IPC 与双模式引擎**：
     - `QuickRouteEnvironment` 扩展 `agentSocketURL()`，严格隔离 Dev（`QuickRoute-Dev/agent.sock`）与 Release（`QuickRoute/agent.sock`）；新增可执行路径与 `--env`/`QUICKROUTE_ENV` 联合推导规则；

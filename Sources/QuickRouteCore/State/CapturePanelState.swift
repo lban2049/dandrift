@@ -11,16 +11,22 @@ import Observation
 @MainActor
 @Observable
 public final class CapturePanelState {
-    /// 浮窗 X 出口在超出 280 权重字符时的自动拆分提示状态。
+    /// 浮窗 X 出口在超出 280 权重字符时的长文策略与拆分提示状态。
     public enum XThreadCounterState: Equatable, Sendable {
         /// 未超出单条 280 权重上限。
         case withinLimit
-        /// 超限且当前所选 X 出口均支持自动拆分为 Thread。
+        /// 超限且当前所选 X 出口均配置为自动拆分为 Thread。
         case autoThread(segmentCount: Int)
+        /// 超限且当前所选 X 出口均配置为优先单条长文（失败时自动降级拆分为 Thread）。
+        case singlePostWithFallback(segmentCount: Int)
+        /// 超限且当前所选 X 出口均配置为仅发单条长文（X Premium）。
+        case singlePostOnly
         /// 超限且当前所选 X 出口均不支持自动拆分（如网页 Intent）。
         case unsupportedOverLimit
-        /// 超限且同时选中了支持与不支持自动拆分的 X 出口。
+        /// 超限且同时选中了自动拆条 API 模式与不支持自动拆分的网页 Intent 模式。
         case mixedOverLimit(segmentCount: Int)
+        /// 超限且同时选中了多种不同长文策略的 X 出口。
+        case mixedStrategiesOverLimit(segmentCount: Int, includesWebIntent: Bool)
     }
 
     /// 浮窗当前所处的交互阶段。
@@ -211,7 +217,7 @@ public final class CapturePanelState {
         }
     }
 
-    /// 当前已勾选的 X 出口在超长时的提示状态（区分支持自动拆分 Thread 的 API 模式与不支持的 Intent 模式）。
+    /// 当前已勾选的 X 出口在超长时的提示状态（结合模式与长文发布策略）。
     public var xThreadCounterState: XThreadCounterState {
         guard xTextCount.isOverLimit else {
             return .withinLimit
@@ -228,29 +234,50 @@ public final class CapturePanelState {
             return .withinLimit
         }
 
-        let hasAutoThread = selectedXSettings.contains { Self.supportsAutoThread($0.mode) }
-        let hasNonAutoThread = selectedXSettings.contains { !Self.supportsAutoThread($0.mode) }
+        var hasAutoThread = false
+        var hasSingleFallback = false
+        var hasSingleOnly = false
+        var hasWebIntent = false
+
+        for xSettings in selectedXSettings {
+            switch xSettings.mode {
+            case .webIntent:
+                hasWebIntent = true
+            case .oauth2PKCE, .typefullyAPI, .bufferAPI:
+                switch xSettings.longPostStrategy {
+                case .autoSplitThread:
+                    hasAutoThread = true
+                case .singlePostWithThreadFallback:
+                    hasSingleFallback = true
+                case .singlePostOnly:
+                    hasSingleOnly = true
+                }
+            }
+        }
+
         let segmentCount = max(2, xThreadSegmentCount)
+        let activeKindsCount = [hasAutoThread, hasSingleFallback, hasSingleOnly, hasWebIntent]
+            .filter { $0 }
+            .count
 
-        switch (hasAutoThread, hasNonAutoThread) {
-        case (true, false):
-            return .autoThread(segmentCount: segmentCount)
-        case (false, true):
+        if activeKindsCount == 1 {
+            if hasAutoThread {
+                return .autoThread(segmentCount: segmentCount)
+            }
+            if hasSingleFallback {
+                return .singlePostWithFallback(segmentCount: segmentCount)
+            }
+            if hasSingleOnly {
+                return .singlePostOnly
+            }
             return .unsupportedOverLimit
-        case (true, true):
-            return .mixedOverLimit(segmentCount: segmentCount)
-        case (false, false):
-            return .withinLimit
         }
-    }
 
-    private static func supportsAutoThread(_ mode: XDestinationSettings.Mode) -> Bool {
-        switch mode {
-        case .bufferAPI, .typefullyAPI, .oauth2PKCE:
-            return true
-        case .webIntent:
-            return false
+        if hasAutoThread && hasWebIntent && !hasSingleFallback && !hasSingleOnly {
+            return .mixedOverLimit(segmentCount: segmentCount)
         }
+
+        return .mixedStrategiesOverLimit(segmentCount: segmentCount, includesWebIntent: hasWebIntent)
     }
 
     /// 当浮窗已附加图片且全局图床未就绪时，收集已勾选且无法携带图片的出口名称（按 `sortOrder` 排序）。

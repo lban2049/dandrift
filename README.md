@@ -53,7 +53,7 @@
 | --- | --- | --- | --- |
 | **本地 Markdown** | 原生文件写入（按日追加 Daily Note / 独立文件） | 复制到附件目录并插入标准 Markdown 或 Obsidian `![[]]` 链接 | 支持 YAML Frontmatter 与 `#标签` 汇总，完全本地可控 |
 | **flomo** | 官方 Webhook（`POST JSON`） | 接入全局 R2 图床后自动传图并附带 Markdown 图片链接；未配图床带图发送降级仅发文字并提示 | Webhook URL 存于 macOS Keychain |
-| **X** | **Typefully API v2** / **Buffer GraphQL API** / **OAuth 2.0 PKCE (BYOK)** / **网页 Intent 兜底** | OAuth 与 Typefully 支持多图直传；Buffer 接入 R2 图床后自动通过 `assets` 发图（未配图床降级仅发文字） | 三种 API 模式在正文超 `280` 权重时自动按语义边界智能拆分为 Thread 发布；API Key 均存 macOS Keychain |
+| **X** | **Typefully API v2** / **Buffer GraphQL API** / **OAuth 2.0 PKCE (BYOK)** / **网页 Intent 兜底** | OAuth 与 Typefully 支持多图直传；Buffer 接入 R2 图床后自动通过 `assets` 发图（未配图床降级仅发文字） | 三种 API 模式支持可配置超 `280` 权重长文策略（自动拆 Thread / 单条长文优先并在普通账号超限时自动降级拆 Thread / 仅发单条 X Premium 长文）；API Key 均存 macOS Keychain |
 | **即刻** | **网页会话扫码直发**（默认）+ **半自动剪贴板兜底** | 直发模式支持多图七牛直传并顺序提交；兜底模式复制文字/首图并打开网页 | 内置非持久 `WKWebView` 一次扫码登录（Token 仅存 macOS Keychain），支持 `401` 自动续期与浮窗单点选圈子 |
 | **自定义 HTTP 接口** | 通用模板请求器（支持多实例与可选两步媒体上传） | 支持独立两步传图，或自动复用全局 Cloudflare R2 图床填充图片 URL 变量 | 可直接对接个人博客 API、Memos、Blinko、Discord 等 |
 

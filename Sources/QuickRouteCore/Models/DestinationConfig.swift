@@ -205,6 +205,16 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
         case shareNext
     }
 
+    /// 超过 280 加权字符时的长文发布策略（仅 API 模式生效）。
+    public enum LongPostStrategy: String, Codable, CaseIterable, Sendable {
+        /// 自动按 280 权重拆分为多条 Thread（默认，兼容历史配置与普通 X 账号）。
+        case autoSplitThread
+        /// 优先以单条长文发布（适配 X Premium）；若 API 返回明确的字数/会员超限错误，自动降级拆分为 Thread 重试。
+        case singlePostWithThreadFallback
+        /// 仅以单条长文发布（X Premium 会员直发，超限报错时不自动拆条）。
+        case singlePostOnly
+    }
+
     /// OAuth 2.0 默认回调 URI。
     public static let defaultOAuthRedirectURI = "quickroute://oauth/x"
 
@@ -241,6 +251,9 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
     /// Keychain 中保存 Buffer API Key 的引用键名（绝不明文持久化密钥）。
     public var bufferAPIKeyKeychainKey: String
 
+    /// 超过 280 加权字符时的长文发布策略（默认 `.autoSplitThread`，仅 API 模式生效）。
+    public var longPostStrategy: LongPostStrategy
+
     private enum CodingKeys: String, CodingKey {
         case clientID
         case mode
@@ -251,6 +264,7 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
         case bufferChannelID
         case bufferPublishMode
         case bufferAPIKeyKeychainKey
+        case longPostStrategy
     }
 
     /// 创建 X 出口配置。
@@ -263,7 +277,8 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
         typefullyAPIKeyKeychainKey: String = XDestinationSettings.defaultTypefullyAPIKeyKeychainKey,
         bufferChannelID: String = "",
         bufferPublishMode: BufferPublishMode = .shareNow,
-        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey
+        bufferAPIKeyKeychainKey: String = XDestinationSettings.defaultBufferAPIKeyKeychainKey,
+        longPostStrategy: LongPostStrategy = .autoSplitThread
     ) {
         self.clientID = clientID
         self.mode = mode
@@ -274,9 +289,10 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
         self.bufferChannelID = bufferChannelID
         self.bufferPublishMode = bufferPublishMode
         self.bufferAPIKeyKeychainKey = bufferAPIKeyKeychainKey
+        self.longPostStrategy = longPostStrategy
     }
 
-    /// 向后兼容解码：旧版配置缺少 Typefully/Buffer 字段时自动补全默认值。
+    /// 向后兼容解码：旧版配置缺少 Typefully/Buffer 或 `longPostStrategy` 字段时自动补全默认值。
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.clientID = try container.decodeIfPresent(String.self, forKey: .clientID) ?? ""
@@ -301,6 +317,10 @@ public struct XDestinationSettings: Codable, Equatable, Sendable {
             String.self,
             forKey: .bufferAPIKeyKeychainKey
         ) ?? Self.defaultBufferAPIKeyKeychainKey
+        self.longPostStrategy = try container.decodeIfPresent(
+            LongPostStrategy.self,
+            forKey: .longPostStrategy
+        ) ?? .autoSplitThread
     }
 }
 
